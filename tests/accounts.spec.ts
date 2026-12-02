@@ -76,9 +76,11 @@ describe("seamless account fallback", () => {
 
   it('keeps a conversation on one account and rotates only across sessions', async () => {
     const gateway = await mockGateway({ status: 200, body: listingBody([request().model]) })
-    const config = configOf(gateway.url, { accounts, apiKeyEnv: 'ACCOUNT_A', balanceAccounts: true })
+    const host = accountHarness({ baseURL: gateway.url, accounts, apiKeyEnv: 'ACCOUNT_A', balanceAccounts: true })
     const switched = vi.fn()
-    const adapter = new OpencodeGoAdapter({ config: () => config, resolveApiKey: async config => `${config.apiKeyEnv}-secret`,
+    const adapter = new OpencodeGoAdapter({ config: host.value, resolveApiKey: async config => `${config.apiKeyEnv}-secret`,
+      sessionAccount: (id, config) => host.manager.sessionAccount(id, config),
+      bindSessionAccount: (id, ref, config) => host.manager.bindSessionAccount(id, ref, config),
       onAccountSwitch: switched })
     const serve = async (sessionId: string): Promise<void> => {
       gateway.pushCompletions({ events: textEvents })
@@ -97,7 +99,10 @@ describe("seamless account fallback", () => {
       'Bearer ACCOUNT_A-secret', 'Bearer ACCOUNT_A-secret'])
     // Balancing is not a fallback: the saved primary and the notice stay put.
     expect(switched.mock.calls.every(([notice]) => notice === undefined)).toBe(true)
-    expect(config.apiKeyEnv).toBe('ACCOUNT_A')
+    expect(host.value().apiKeyEnv).toBe('ACCOUNT_A')
+    expect(host.settings.mutate).not.toHaveBeenCalled()
+    expect(host.manager.sessionAccount('session-1').ref).toBe('ACCOUNT_A')
+    expect(host.manager.sessionAccount('session-2').ref).toBe('ACCOUNT_B')
   })
 
   it('rotates every request when the host reports no session identity', async () => {
@@ -167,7 +172,9 @@ describe("seamless account fallback", () => {
     const gateway = await mockGateway({ status: 200, body: listingBody([request().model]) })
     const host = accountHarness({ baseURL: gateway.url, accounts, apiKeyEnv: 'ACCOUNT_A', balanceAccounts: true, autoSwitch: false })
     const adapter = new OpencodeGoAdapter({ config: host.value, resolveApiKey: async config => `${config.apiKeyEnv}-secret`,
-      accountGeneration: () => host.manager.capture(), accountSelection: () => host.manager.selection(),
+      accountGeneration: () => host.manager.capture(),
+      sessionAccount: (id, config) => host.manager.sessionAccount(id, config),
+      bindSessionAccount: (id, ref, config) => host.manager.bindSessionAccount(id, ref, config),
       onAccountSettled: event => host.manager.settle(event) })
     try {
       const serve = async (sessionId: string): Promise<void> => {
@@ -176,44 +183,67 @@ describe("seamless account fallback", () => {
       }
       await serve('picked-session')
       await serve('picked-session')
-      // Picking the backup in the UI is explicit: the conversation follows it
-      // instead of staying pinned to the account it was already using.
-      expect(await host.manager.execute({ kind: 'select', ref: 'ACCOUNT_B' })).toBe('applied')
+      // Picking the backup in the composer is explicit and per conversation: it
+      // moves this conversation and leaves the saved order alone.
+      host.manager.selectSession('picked-session', 'ACCOUNT_B')
       await serve('picked-session')
       await serve('picked-session')
       expect(gateway.headers.filter(header => header.authorization).map(header => header.authorization))
         .toEqual(['Bearer ACCOUNT_A-secret', 'Bearer ACCOUNT_A-secret', 'Bearer ACCOUNT_B-secret', 'Bearer ACCOUNT_B-secret'])
-      // The UI action persists the choice; routing never writes it back.
-      expect(host.value().apiKeyEnv).toBe('ACCOUNT_B')
-      expect(host.settings.mutate).toHaveBeenCalledTimes(1)
+      expect(host.manager.sessionAccount('picked-session').ref).toBe('ACCOUNT_B')
+      expect(host.value().apiKeyEnv).toBe('ACCOUNT_A')
+      expect(host.settings.mutate).not.toHaveBeenCalled()
     } finally { await adapter.dispose() }
   })
 
-  it.each([
-    { action: 'select' as const },
-    { action: 'replace-key' as const },
-  ])('tries an account again right after the user $action on it', async ({ action }) => {
+  it('tries the account again right after the user selects it for the conversation', async () => {
     const gateway = await mockGateway({ status: 200, body: listingBody([request().model]) })
     const host = accountHarness({ baseURL: gateway.url, accounts, apiKeyEnv: 'ACCOUNT_A', balanceAccounts: true, autoSwitch: false })
     const adapter = new OpencodeGoAdapter({ config: host.value, resolveApiKey: async config => `${config.apiKeyEnv}-secret`,
-      accountGeneration: () => host.manager.capture(), accountSelection: () => host.manager.selection(),
+      accountGeneration: () => host.manager.capture(),
+      sessionAccount: (id, config) => host.manager.sessionAccount(id, config),
+      bindSessionAccount: (id, ref, config) => host.manager.bindSessionAccount(id, ref, config),
       onAccountSettled: event => host.manager.settle(event) })
+    const serve = async (sessionId: string): Promise<void> => {
+      gateway.pushCompletions({ events: textEvents })
+      await drain(adapter.stream(request(sessionId)))
+    }
     try {
-      const serve = async (sessionId: string): Promise<void> => {
-        gateway.pushCompletions({ events: textEvents })
-        await drain(adapter.stream(request(sessionId)))
-      }
       gateway.pushCompletions({ status: 401, body: JSON.stringify({ error: { message: 'Invalid API key' } }) })
       gateway.pushCompletions({ events: textEvents })
       await drain(adapter.stream(request('rejected-session')))
-      // ACCOUNT_A is cooling down, so a new conversation has to borrow ACCOUNT_B.
+      // ACCOUNT_A is cooling down and the conversation now follows ACCOUNT_B.
+      expect(host.manager.sessionAccount('rejected-session').ref).toBe('ACCOUNT_B')
+      // Selecting the rejected account bumps the conversation revision, which
+      // outranks the earlier rejection: the next turn retries it immediately.
+      host.manager.selectSession('rejected-session', 'ACCOUNT_A')
+      await serve('rejected-session')
+      expect(gateway.headers.map(header => header.authorization).filter(Boolean))
+        .toEqual(['Bearer ACCOUNT_A-secret', 'Bearer ACCOUNT_B-secret', 'Bearer ACCOUNT_A-secret'])
+    } finally { await adapter.dispose() }
+  })
+
+  it('tries a re-keyed account again once its credential changes', async () => {
+    const gateway = await mockGateway({ status: 200, body: listingBody([request().model]) })
+    const host = accountHarness({ baseURL: gateway.url, accounts, apiKeyEnv: 'ACCOUNT_A', balanceAccounts: true, autoSwitch: false })
+    const adapter = new OpencodeGoAdapter({ config: host.value, resolveApiKey: async config => `${config.apiKeyEnv}-secret`,
+      accountGeneration: () => host.manager.capture(),
+      sessionAccount: (id, config) => host.manager.sessionAccount(id, config),
+      bindSessionAccount: (id, ref, config) => host.manager.bindSessionAccount(id, ref, config),
+      onAccountSettled: event => host.manager.settle(event) })
+    const serve = async (sessionId: string): Promise<void> => {
+      gateway.pushCompletions({ events: textEvents })
+      await drain(adapter.stream(request(sessionId)))
+    }
+    try {
+      gateway.pushCompletions({ status: 401, body: JSON.stringify({ error: { message: 'Invalid API key' } }) })
+      gateway.pushCompletions({ events: textEvents })
+      await drain(adapter.stream(request('rejected-session')))
       await serve('later-session')
-      const command: AccountCommand = action === 'select'
-        ? { kind: 'select', ref: 'ACCOUNT_A' }
-        : { kind: 'replace-key', ref: 'ACCOUNT_A', key: 'recovered-key' }
-      expect(await host.manager.execute(command)).toBe('applied')
-      // Acting on the account clears its stale rejection: the next conversation
-      // may start there again, without waiting out the cooldown.
+      // Re-keying announces the changed credential; the plugin clears that
+      // account's rejection, so the next conversation may start there again.
+      await host.manager.execute({ kind: 'replace-key', ref: 'ACCOUNT_A', key: 'recovered-key' })
+      adapter.forgetRejectedKey('ACCOUNT_A')
       await serve('after-choice')
       expect(gateway.headers.map(header => header.authorization).filter(Boolean))
         .toEqual(['Bearer ACCOUNT_A-secret', 'Bearer ACCOUNT_B-secret', 'Bearer ACCOUNT_B-secret', 'Bearer ACCOUNT_A-secret'])
@@ -771,20 +801,45 @@ describe('serialized account commands and primary selection', () => {
     expect(host.credentials.set).not.toHaveBeenCalled()
   })
 
-  it('promotes a serving backup in the same queue and ignores stale or older request outcomes', async () => {
+  it('promotes only the current session and fences late outcomes after a manual switch', () => {
     const host = accountHarness({ accounts: [primary, backup], apiKeyEnv: primary.apiKeyEnv, autoSwitch: true })
+    const sessionId = 'session-a'
     const notice = { fromRef: primary.apiKeyEnv, toRef: backup.apiKeyEnv, reason: 'quota' as const, at: Date.now() }
-    host.manager.settle({ seq: 2, generation: host.manager.capture(), config: host.value(), ref: backup.apiKeyEnv, notice })
-    await vi.waitFor(() => { expect(host.value().apiKeyEnv).toBe(backup.apiKeyEnv) })
-    expect(host.value().accounts?.[0]).toEqual(backup)
-    expect(host.manager.lastSwitch()).toEqual(notice)
-    const stale = { seq: 3, generation: host.manager.capture(), config: host.value(), ref: primary.apiKeyEnv, notice: { ...notice, toRef: primary.apiKeyEnv } }
-    await host.manager.execute({ kind: 'select', ref: primary.apiKeyEnv })
-    await host.manager.execute({ kind: 'select', ref: backup.apiKeyEnv })
-    host.manager.settle(stale)
-    host.manager.settle({ ...stale, seq: 1, generation: host.manager.capture(), config: host.value() })
-    await Promise.resolve()
-    expect(host.value().apiKeyEnv).toBe(backup.apiKeyEnv)
+    const outcome = { seq: 2, generation: host.manager.capture(), config: host.value(), ref: backup.apiKeyEnv, notice, sessionId, sessionRevision: 0 }
+    host.manager.settle(outcome)
+    expect(host.manager.sessionAccount(sessionId)).toMatchObject({ ref: backup.apiKeyEnv, notice })
+    expect(host.manager.sessionAccount('another-session').ref).toBe(primary.apiKeyEnv)
+    host.manager.selectSession(sessionId, primary.apiKeyEnv)
+    host.manager.settle({ ...outcome, seq: 3 })
+    expect(host.manager.sessionAccount(sessionId).ref).toBe(primary.apiKeyEnv)
+    expect(host.value().apiKeyEnv).toBe(primary.apiKeyEnv)
+    expect(host.value().accounts).toEqual([primary, backup])
+    expect(host.settings.mutate).not.toHaveBeenCalled()
+  })
+
+  it('tries the manually selected second account, then scans the configured order', async () => {
+    const gateway = await mockGateway({ status: 200, body: listingBody(['deepseek-v4.1-flash']) })
+    const third = { id: 'third', name: 'Third', apiKeyEnv: 'THIRD_KEY' }
+    const host = accountHarness({ baseURL: gateway.url, accounts: [primary, backup, third], apiKeyEnv: primary.apiKeyEnv, autoSwitch: true })
+    const adapter = new OpencodeGoAdapter({
+      config: host.value, resolveApiKey: async config => config.apiKeyEnv,
+      accountGeneration: () => host.manager.capture(),
+      sessionAccount: (id, config) => host.manager.sessionAccount(id, config),
+      onAccountSettled: event => host.manager.settle(event),
+    })
+    const request = requestOf({ sessionId: 'session-a' as GenerateOptions['sessionId'] })
+    try {
+      host.manager.selectSession('session-a', backup.apiKeyEnv)
+      gateway.pushCompletions({ status: 429, body: JSON.stringify({ error: { message: 'Monthly usage limit exceeded' } }) })
+      gateway.pushCompletions({ status: 401, body: JSON.stringify({ error: { message: 'Invalid API key' } }) })
+      gateway.pushCompletions({ events: textEvents })
+      expect((await drain(adapter.stream(request))).at(-1)).toMatchObject({ reason: { kind: 'stop' } })
+      expect(gateway.headers.filter(header => header.authorization).map(header => header.authorization))
+        .toEqual(['Bearer BACKUP_KEY', 'Bearer PRIMARY_KEY', 'Bearer THIRD_KEY'])
+      expect(host.manager.sessionAccount('session-a').ref).toBe(third.apiKeyEnv)
+      expect(host.manager.sessionAccount('session-b').ref).toBe(primary.apiKeyEnv)
+      expect(host.value().accounts).toEqual([primary, backup, third])
+    } finally { await adapter.dispose() }
   })
 
   it('rejects a stale fallback settlement after an external A -> C -> A edit without a capture in between', async () => {
@@ -819,20 +874,24 @@ describe('serialized account commands and primary selection', () => {
     const adapter = new OpencodeGoAdapter({
       config: host.value, resolveApiKey: async config => config.apiKeyEnv,
       accountGeneration: () => host.manager.capture(), onAccountSettled: event => host.manager.settle(event),
+      sessionAccount: (id, config) => host.manager.sessionAccount(id, config),
     })
     try {
-      const chunks = await drain(adapter.stream(requestOf()))
+      const chunks = await drain(adapter.stream(requestOf({ sessionId: 'session-a' as GenerateOptions['sessionId'] })))
       expect(chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')).toBe('hello')
       expect(chunks.at(-1)).toMatchObject({ reason: { kind: 'stop' } })
-      if (failure.promote) {
-        await vi.waitFor(() => { expect(host.value().apiKeyEnv).toBe(backup.apiKeyEnv) })
-      } else {
-        await Promise.resolve()
-        expect(host.value().apiKeyEnv).toBe(primary.apiKeyEnv)
-        expect(host.settings.mutate).not.toHaveBeenCalled()
-      }
-      expect(host.manager.lastSwitch()).toMatchObject({ fromRef: primary.apiKeyEnv, toRef: backup.apiKeyEnv, reason: failure.reason })
+      expect(host.manager.sessionAccount('session-a')).toMatchObject({
+        ref: failure.promote ? backup.apiKeyEnv : primary.apiKeyEnv,
+        notice: { fromRef: primary.apiKeyEnv, toRef: backup.apiKeyEnv, reason: failure.reason },
+      })
+      expect(host.value().apiKeyEnv).toBe(primary.apiKeyEnv)
+      expect(host.settings.mutate).not.toHaveBeenCalled()
       expect(gateway.headers.filter(header => header.authorization).map(header => header.authorization)).toEqual(['Bearer PRIMARY_KEY', 'Bearer BACKUP_KEY'])
+      if (!failure.promote) {
+        gateway.pushCompletions({ events: textEvents })
+        await drain(adapter.stream(requestOf({ sessionId: 'session-a' as GenerateOptions['sessionId'] })))
+        expect(host.manager.sessionAccount('session-a')).toMatchObject({ ref: primary.apiKeyEnv, notice: { reason: 'rate-limit' } })
+      }
     } finally { await adapter.dispose() }
   })
 
@@ -886,24 +945,26 @@ describe('quota-aware rotation', () => {
     const gateway = await mockGateway({ status: 200, body: listingBody([model]) })
     const quota = new Map([['ACCOUNT_A', reading(80)], ['ACCOUNT_B', reading(40)]])
     const refresh = vi.fn()
-    const adapter = new OpencodeGoAdapter({ config: () => configOf(gateway.url, { accounts, apiKeyEnv: 'ACCOUNT_A', balanceAccounts: true }),
-      resolveApiKey: async config => config.apiKeyEnv, accountQuota: () => quota, refreshAccountQuota: refresh })
+    const host = accountHarness({ baseURL: gateway.url, accounts, apiKeyEnv: 'ACCOUNT_A', balanceAccounts: true })
+    const adapter = new OpencodeGoAdapter({ config: host.value,
+      resolveApiKey: async config => config.apiKeyEnv, accountQuota: () => quota, refreshAccountQuota: refresh,
+      sessionAccount: (id, config) => host.manager.sessionAccount(id, config),
+      bindSessionAccount: (id, ref, config) => host.manager.bindSessionAccount(id, ref, config),
+      onAccountSettled: event => host.manager.settle(event) })
     try {
       gateway.pushCompletions({ events: textEvents })
       await drain(adapter.stream(request('quota-session')))
       expect(gateway.headers.at(-1)?.authorization).toBe('Bearer ACCOUNT_B')
       // Routing asks the Host to refresh the readings, but already ranks by the cached ones.
       expect(refresh).toHaveBeenCalledWith(['ACCOUNT_A', 'ACCOUNT_B'])
-      // A conversation keeps its account for the prompt cache even when another
-      // account becomes fuller, so a session never pays to re-send its transcript.
+      // The conversation is bound to ACCOUNT_B and keeps it for the prompt cache
+      // even when another account becomes fuller.
       quota.set('ACCOUNT_A', reading(20))
       quota.set('ACCOUNT_B', reading(90))
       gateway.pushCompletions({ events: textEvents })
       await drain(adapter.stream(request('quota-session')))
       expect(gateway.headers.at(-1)?.authorization).toBe('Bearer ACCOUNT_B')
       // A new conversation, however, moves to the account with more left.
-      quota.set('ACCOUNT_A', reading(20))
-      quota.set('ACCOUNT_B', reading(90))
       gateway.pushCompletions({ events: textEvents })
       await drain(adapter.stream(request('quota-other')))
       expect(gateway.headers.at(-1)?.authorization).toBe('Bearer ACCOUNT_A')

@@ -1,6 +1,6 @@
 {
   "name": "dsh-opencode-go",
-  "version": "0.7.4",
+  "version": "0.8.0",
   "description": "OpenCode Go model provider and settings UI for DeepSeek Harness",
   "icon": "assets/icon.svg",
   "type": "module",
@@ -158,7 +158,7 @@
     "anser": "^2.3.5",
     "clsx": "^2.0.0",
     "diff": "^9.0.0",
-    "esbuild": "^0.25.0",
+    "esbuild": "^0.28.2",
     "immer": "^10.1.1",
     "jsdom": "29.1.1",
     "katex": "^0.16.47",

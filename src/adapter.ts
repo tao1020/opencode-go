@@ -6,12 +6,15 @@ import {
   accountRefOf,
   rotateAccountRefs,
   type GoAccountSwitch,
+  type GoSessionAccount,
   type ModelSource,
   FREE_PROVIDER_ID,
   FREE_DISPLAY_NAME,
   modelSettingsKey,
   defaultGoRetryPolicy,
 } from './contracts.ts'
+import { nextCatalogMultiplierTransitionMs, type PriceMultiplier } from './pricing.ts'
+import { resolveActiveGoPlan, resolveModelCatalogBadge, type CatalogBadge } from './model-badge.ts'
 import { normalizeContext } from 'opencode-go-pi-ai'
 import { estimateContextTokens } from 'opencode-go-pi-ai/utils/estimate'
 import {
@@ -55,19 +58,22 @@ import {
   DISPLAY_NAME,
   OpencodeGoCatalog,
   type CatalogSnapshot,
+  catalogGoModel,
   GoCatalogManager,
 } from './catalog.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   accountFallback,
   gatewayKeyRejectionTtlMs,
-  REJECTED_KEY_TTL_MS,
 } from './accounts.ts'
 import { planAccountOrder, type QuotaReading } from './quota-plan.ts'
 import { FreeBunTransport, OPENCODE_FREE_USER_AGENT } from './free-transport.ts'
 import { FreeChannelState } from './free-channel.ts'
 
 const DEFAULT_MAX_TOKENS = 65_536
+
+/** setTimeout's ceiling: a distant effective-date change is re-armed once it is this close. */
+const BADGE_CLOCK_MAX_DELAY_MS = 2_147_483_647
 
 /**
  * Bound for the per-reference rejection map. Only account references are ever
@@ -482,6 +488,8 @@ function withModelLimit(model: Model<Api>, limits: OpencodeGoModelLimits): Model
 export interface GoAccountSettlement {
   seq: number
   generation: number
+  sessionId?: string
+  sessionRevision?: number
   config: OpencodeGoConfig
   ref: string
   notice?: GoAccountSwitch
@@ -511,15 +519,24 @@ export interface OpencodeGoAdapterOptions extends OpencodeGoRequestExecutorOptio
   onCatalogWarning?: (warning: string) => void
   /** Re-read picker models after a background catalog refresh commits. */
   onCatalogRefresh?: () => void
+  /**
+   * A published catalog badge is about to change with the clock (a tariff window
+   * opening or closing). The mount asks open pickers to reread the catalog.
+   */
+  onBadgeStale?: () => void
   /** Host account-state version for actual requests, captured before asynchronous model discovery. */
   accountGeneration?: () => number
   /**
-   * Explicit account choices, versioned by the Host. A request started after a
-   * newer choice may leave the account its conversation is pinned to, and the
-   * account the user just picked or re-keyed is tried again without waiting out
-   * a rejection recorded before that choice.
+   * The account the Host has bound a conversation to, with a revision that
+   * advances on every manual pick and every promoted failure. A new revision
+   * outranks a rejection recorded before the choice.
    */
-  accountSelection?: () => { seq: number; ref?: string }
+  sessionAccount?: (sessionId: string, config: OpencodeGoConfig) => GoSessionAccount & { revision: number }
+  /**
+   * Bind a new conversation to the account its first request starts on, so
+   * later turns reuse that account's prompt cache. An existing binding wins.
+   */
+  bindSessionAccount?: (sessionId: string, ref: string, config: OpencodeGoConfig) => (GoSessionAccount & { revision: number }) | undefined
   /** Latest official remaining-quota reading per account reference. */
   accountQuota?: () => ReadonlyMap<string, QuotaReading>
   /** Ask the Host to refresh quota for these accounts; routing never waits for it. */
@@ -553,6 +570,8 @@ interface OpencodeGoCallSnapshot extends OpencodeGoModelSnapshot {
 /** One logical call's wire identity, shared by all account attempts and SDK cache keys. */
 interface OpencodeGoDispatchSnapshot extends OpencodeGoCallSnapshot {
   sessionId: string
+  routeSessionId?: string
+  sessionAccount?: { ref: string; revision: number }
 }
 
 interface AccountCandidate {
@@ -594,7 +613,7 @@ export class OpencodeGoAdapter extends LlmAdapter {
   private readonly freeChannel: FreeChannelState
 
   /** Per-reference rejection deadlines, isolated by the gateway that rejected it. */
-  private readonly rejectedKeys = new Map<string, Map<string, number>>()
+  private readonly rejectedKeys = new Map<string, Map<string, { until: number; reason: GoAccountSwitch['reason'] }>>()
   /**
    * Reference updates invalidate rejections from attempts using an older key.
    * Values are globally monotonic epochs, so pruning never reuses a version.
@@ -605,31 +624,29 @@ export class OpencodeGoAdapter extends LlmAdapter {
   /** Advances once per new conversation so balanced sessions spend accounts in turn. */
   private accountCursor = 0
 
-  /** Last explicit account choice the routing has already honored. */
-  private selectionSeq = 0
-
   /**
-   * Pins a balanced conversation to one account. Consecutive turns then reuse
-   * that account's prompt cache instead of re-sending the whole transcript to a
-   * different account every turn.
+   * The last Host session revision this adapter honored. A newer revision is a
+   * manual pick or a promoted failure, and it clears that account's rejection.
+   * Bounded so a long-lived host cannot grow it without limit.
    */
-  private readonly sessionAccounts = new Map<string, string>()
+  private readonly sessionRevisions = new Map<string, number>()
 
-  /**
-   * Records the account a conversation is pinned to. The map is bounded so a
-   * long-lived host cannot grow it without limit; re-inserting moves a session
-   * to the recent end, so the oldest entry is the one evicted.
-   */
-  private rememberSessionAccount(sessionId: string, ref: string): void {
-    this.sessionAccounts.delete(sessionId)
-    this.sessionAccounts.set(sessionId, ref)
-    if (this.sessionAccounts.size <= 256) return
-    const oldest = this.sessionAccounts.keys().next()
-    if (!oldest.done) this.sessionAccounts.delete(oldest.value)
+  /** Remember the revision just honored, evicting the least recently seen id. */
+  private noteSessionRevision(sessionId: string, revision: number): void {
+    this.sessionRevisions.delete(sessionId)
+    this.sessionRevisions.set(sessionId, revision)
+    if (this.sessionRevisions.size <= 512) return
+    const oldest = this.sessionRevisions.keys().next()
+    if (!oldest.done) this.sessionRevisions.delete(oldest.value)
   }
 
   /** Monotonic sequence of the latest request this adapter started. */
   private callSeq = 0
+
+  /** Pending reload for the next tariff-window flip; unref'd, so it never holds the Host open. */
+  private badgeClock: ReturnType<typeof setTimeout> | undefined
+  /** Schedules of the models the latest listing published a badge decision for. */
+  private badgeSchedules: readonly (readonly PriceMultiplier[] | undefined)[] = []
 
   private nextCallSequence(): number { return this.options.nextCallSequence?.() ?? ++this.callSeq }
 
@@ -654,6 +671,8 @@ export class OpencodeGoAdapter extends LlmAdapter {
    * (Bun workers and SOCKS tunnels) always is.
    */
   async dispose(): Promise<void> {
+    if (this.badgeClock !== undefined) clearTimeout(this.badgeClock)
+    this.badgeClock = undefined
     await Promise.all([
       this.ownsTransport ? this.transport.dispose() : Promise.resolve(),
       this.freeTransport.dispose(),
@@ -708,6 +727,13 @@ export class OpencodeGoAdapter extends LlmAdapter {
     }
   }
 
+  /**
+   * Advertise the route's models, each Go row with the quota badge it carries right
+   * now. `badge` travels only this catalog path: DSH 0.2.2+ hands it to whichever
+   * contribution holds the single-occupant model-label slot, so Go rows keep their
+   * badge even while another plugin renders the picker (#125). An older registry
+   * drops the key, and exact-route resolution never carries it into a request.
+   */
   override async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
     const config = this.options.config()
     // Picker notifications only change local visibility. Settings discovery
@@ -715,14 +741,63 @@ export class OpencodeGoAdapter extends LlmAdapter {
     const snapshot = await this.catalogOf(config).snapshot()
     // DSH resolves every listed model before showing the provider. Unconfigured
     // ids belong in settings discovery diagnostics, not this selectable list.
-    return [...snapshot.models.values()]
+    const listed = [...snapshot.models.values()]
       .filter(model => isModelEnabled({ id: model.id, source: this.source, ...snapshot.details.get(model.id) }, config.modelVisibility))
-      .map(model => ({
-        provider: this.source === 'go' ? PROVIDER_ID : FREE_PROVIDER_ID,
-        id: model.id,
-        name: model.name,
-        inputModalities: [...model.input],
-      }))
+    const badgeOf = this.badgePublisherOf(config, snapshot)
+    this.armBadgeClock(badgeOf === undefined ? [] : listed.map(model => snapshot.details.get(model.id)?.pricingMultipliers))
+    return listed.map(model => ({
+      provider: this.source === 'go' ? PROVIDER_ID : FREE_PROVIDER_ID,
+      id: model.id,
+      name: model.name,
+      inputModalities: [...model.input],
+      ...badgeOf?.(model),
+    }))
+  }
+
+  /**
+   * The badge publisher for one listing, or undefined while the route publishes
+   * none: the Free route never does, and the Go route stops as soon as the reader
+   * turns multipliers off. A published badge would otherwise come straight back
+   * through the Host's own label fallback once this plugin vacates the slot.
+   */
+  private badgePublisherOf(config: OpencodeGoConfig, snapshot: CatalogSnapshot):
+    ((model: Model<Api>) => { badge: CatalogBadge } | undefined) | undefined {
+    if (this.source !== 'go' || config.showModelMultiplier === false) return undefined
+    const plan = resolveActiveGoPlan(config)
+    // One clock for the whole listing: a window that closes between two rows must
+    // not decorate one row and leave its neighbour bare.
+    const nowMs = Date.now()
+    return model => {
+      const badge = resolveModelCatalogBadge({ model: catalogGoModel(snapshot, model), plan, nowMs })
+      // Spread, never a literal `badge` key: the pinned 0.2.1 Host types have no such
+      // field on `LlmModelInfo`. `undefined` is "no badge"; a `null` would throw inside
+      // the registry and take the whole provider out of the catalog.
+      return badge === undefined ? undefined : { badge }
+    }
+  }
+
+  /**
+   * Published badges are a snapshot of the clock, so ask the pickers to reread the
+   * catalog when the next tariff window flips. Every listing re-arms the clock from
+   * the schedules of the rows it actually published a badge decision for (none while
+   * the route publishes no badge), and the reload that follows arms the next window
+   * by itself. A Host without the event (DSH 0.2.1) rereads nothing, which is also
+   * where no badge exists to go stale.
+   * @param schedules - when omitted, the clock restarts from the last listing's schedules.
+   */
+  private armBadgeClock(schedules?: readonly (readonly PriceMultiplier[] | undefined)[]): void {
+    if (this.badgeClock !== undefined) clearTimeout(this.badgeClock)
+    this.badgeClock = undefined
+    if (schedules !== undefined) this.badgeSchedules = schedules
+    if (this.options.onBadgeStale === undefined) return
+    const next = nextCatalogMultiplierTransitionMs(this.badgeSchedules, Date.now())
+    if (next === undefined) return
+    const clock = this.badgeClock = setTimeout(() => {
+      if (this.badgeClock === clock) this.badgeClock = undefined
+      this.armBadgeClock()
+      try { this.options.onBadgeStale?.() } catch { /* Best effort: the badge then holds until the next reread. */ }
+    }, Math.min(Math.max(1_000, next - Date.now() + 50), BADGE_CLOCK_MAX_DELAY_MS))
+    clock.unref()
   }
 
   override async resolveModel(
@@ -800,7 +875,10 @@ export class OpencodeGoAdapter extends LlmAdapter {
 
   private async *dispatch(options: GenerateOptions, seq: number, prepared?: OpencodeGoCallSnapshot): AsyncIterable<StreamChunk> {
     const captured = prepared ?? { generation: this.options.accountGeneration?.() ?? 0, config: structuredClone(this.options.config()) }
-    const sessionId = opencodeSessionValue(options.sessionId === undefined ? undefined : String(options.sessionId))
+    const routeSessionId = options.sessionId === undefined ? undefined : String(options.sessionId) || undefined
+    const sessionId = opencodeSessionValue(routeSessionId)
+    const sessionAccount = routeSessionId && this.source === 'go'
+      ? this.options.sessionAccount?.(routeSessionId, captured.config) : undefined
     using whole = deadline(options.signal, captured.config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, 'LLM_REQUEST_TIMEOUT')
     try {
       if (this.source === 'free') {
@@ -811,7 +889,7 @@ export class OpencodeGoAdapter extends LlmAdapter {
         generation: captured.generation,
         ...await this.modelSnapshot(options.model, whole.signal, captured.config),
       }
-      for await (const chunk of this.streamAccounts({ ...options, signal: whole.signal }, { ...snapshot, sessionId }, seq)) {
+      for await (const chunk of this.streamAccounts({ ...options, signal: whole.signal }, { ...snapshot, sessionId, routeSessionId, sessionAccount }, seq)) {
         yield chunk
       }
     } catch (error) {
@@ -856,65 +934,58 @@ export class OpencodeGoAdapter extends LlmAdapter {
     }
     const accounts = accountsOf(snapshot.config)
     if (this.source === 'go' && accounts.length === 0) throw new LlmError('OpenCode Go has no accounts', 'MISSING_CREDENTIAL')
-    // The preferred reference resolves through accountRefOf: an empty string
-    // keeps the default reference's semantics rather than naming no account.
-    const preferred = accountRefOf(snapshot.config)
     const refs = accounts.map(account => account.apiKeyEnv)
-    // Balancing turns the starting account per request, so several subscriptions
-    // are spent at once. It only reorders this dispatch: the saved order and the
-    // current account it names are never rewritten.
+    // Balancing moves a new conversation's starting account, so several
+    // subscriptions are spent at once. The Host then binds the conversation to
+    // that account, keeping its prompt cache warm; only a real failure moves it.
     const balanced = this.source === 'go' && snapshot.config.balanceAccounts === true && refs.length > 1
-    // Failover during one request: the explicit auto-switch setting, or balancing,
-    // which already spreads requests over every account. Balancing still writes
-    // nothing back, so a fallback never reorders the saved list or the current
-    // account on its own.
+    // Failover during one request: the explicit auto-switch setting, or
+    // balancing, which already spreads requests over every account.
     const failover = snapshot.config.autoSwitch === true || balanced
-    const base = this.source === 'free' ? refs
-      : balanced ? refs
-      : snapshot.config.autoSwitch ? [...new Set([preferred, ...refs])] : [preferred]
-    // Keys the gateway rejected lately are skipped for a bounded window:
-    // re-sending a full transcript to a rejected key is pure waste. If every
-    // candidate is in that window the original order stands, so the gateway's
-    // own error — not a synthetic local one — reaches the caller.
     const now = Date.now()
     const gateway = assertBaseURL(this.source === 'go' ? snapshot.config.baseURL : snapshot.config.freeBaseURL,
       this.source === 'go' ? 'baseURL' : 'freeBaseURL')
-    // A newer explicit choice outranks every pinned conversation: this request may
-    // start on the account the user picked, and that account is tried again even
-    // when it was rejected (or re-keyed) a moment earlier.
-    const selection = this.options.accountSelection?.()
-    if (selection !== undefined && selection.seq !== this.selectionSeq) {
-      this.selectionSeq = selection.seq
-      this.sessionAccounts.clear()
-      this.accountCursor = 0
-      if (selection.ref !== undefined) this.rejectedKeys.delete(selection.ref)
+    // An explicit pick in the Host bumps the session revision. It outranks the
+    // gateway's earlier rejection of that account, so the next request tries it
+    // instead of silently routing around a choice the user just made.
+    const sessionId = snapshot.routeSessionId
+    let sessionAccount = snapshot.sessionAccount
+    if (sessionAccount !== undefined && sessionId !== undefined
+      && sessionAccount.revision > (this.sessionRevisions.get(sessionId) ?? 0)) {
+      this.noteSessionRevision(sessionId, sessionAccount.revision)
+      this.rejectedKeys.delete(sessionAccount.ref)
     }
     // Expired rejections are pruned before every attempt, so the map stays
     // bounded by recently rejected references instead of growing with history.
     this.pruneRejectedKeys(now)
-    const usable = base.filter(ref => {
-      const until = this.rejectedKeys.get(ref)?.get(gateway)
-      return until === undefined || now >= until
-    })
-    // A balanced dispatch keeps one conversation on one account: consecutive
-    // turns then reuse that account's prompt cache instead of re-paying for the
-    // transcript elsewhere. The cursor advances only for a session with no
-    // binding, so new conversations still spend the subscriptions in turn.
-    const sessionKey = balanced && options.sessionId !== undefined ? String(options.sessionId) : undefined
-    // Keys the gateway rejected lately stay out of the rotation until their
-    // window lapses. A bound account that is cooling down is skipped for this
-    // request only: the binding stays, so the session returns to it afterwards.
-    const pool = usable.length > 0 ? usable : base
-    const remembered = sessionKey === undefined ? undefined : this.sessionAccounts.get(sessionKey)
-    const bound = remembered !== undefined && refs.includes(remembered) && usable.includes(remembered) ? remembered : undefined
-    const ordered = bound !== undefined ? [bound, ...pool.filter(ref => ref !== bound)]
-      : balanced ? this.quotaOrder(pool) : base
+    const usable = refs.filter(ref => now >= (this.rejectedKeys.get(ref)?.get(gateway)?.until ?? 0))
+    // The conversation's own account is tried first; balancing chooses it only
+    // for a conversation the Host has not pinned yet.
+    let preferred = sessionAccount?.ref ?? accountRefOf(snapshot.config)
+    const pool = usable.length > 0 ? usable : refs
+    let rotation: string[] | undefined
+    if (this.source !== 'free' && balanced && (sessionAccount === undefined || sessionAccount.revision === 0)) {
+      rotation = this.quotaOrder(pool)
+      const bound = sessionId === undefined ? undefined : this.options.bindSessionAccount?.(sessionId, rotation[0]!, snapshot.config)
+      if (bound !== undefined) {
+        preferred = bound.ref
+        sessionAccount = bound
+        if (sessionId !== undefined) this.noteSessionRevision(sessionId, bound.revision)
+      } else {
+        preferred = rotation[0]!
+      }
+    }
+    // Rejected accounts stay out of the rotation until their window lapses. A
+    // bound account that is cooling down is skipped for this request only: the
+    // binding stays, so the conversation returns to it afterwards.
+    const ordered = this.source === 'free' ? refs
+      : balanced ? [preferred, ...(rotation ?? pool).filter(ref => ref !== preferred)]
+      : failover ? [...new Set([preferred, ...refs])]
+      : [preferred]
     // A balanced request is not a fallback: the account it starts on is the
     // preferred one for this dispatch, so only a real failover reports a switch.
-    const startRef = balanced ? ordered[0]! : preferred
-    // A removed account releases its sessions; a cooling one keeps its binding.
-    if (sessionKey !== undefined && (remembered === undefined || !refs.includes(remembered))) this.rememberSessionAccount(sessionKey, startRef)
-    const dispatchUsable = balanced ? ordered.filter(ref => usable.includes(ref)) : usable
+    const startRef = preferred
+    const dispatchUsable = ordered.filter(ref => usable.includes(ref))
     const candidates = this.accountCandidates(snapshot.config, ordered, dispatchUsable, options.signal)
     let candidate = await candidates.next()
     if (candidate.done) {
@@ -934,7 +1005,12 @@ export class OpencodeGoAdapter extends LlmAdapter {
           aborted: options.signal?.aborted === true, hasNext: failover || this.source === 'free' })
         const rejectionTtlMs = failure ? gatewayKeyRejectionTtlMs(failure) : undefined
         if (!emitted && !options.signal?.aborted && !usage?.usage.totalTokens && rejectionTtlMs !== undefined
-          && credentialVersion === (this.credentialVersions.get(ref) ?? 0)) this.rememberRejectedKey(ref, gateway, rejectionTtlMs)
+          && credentialVersion === (this.credentialVersions.get(ref) ?? 0)) {
+          const rejectionReason = failure?.code === 'RATE_LIMIT' ? 'rate-limit'
+            : failure?.code === 'QUOTA' ? 'quota'
+              : failure?.code === 'REGION_RESTRICTED' ? 'region' : 'credential'
+          this.rememberRejectedKey(ref, gateway, rejectionTtlMs, rejectionReason)
+        }
         if (!reason || !failure) return false
         if (failover) {
           const next = await candidates.next()
@@ -953,23 +1029,28 @@ export class OpencodeGoAdapter extends LlmAdapter {
       const announce = (): void => {
         if (emitted) return
         const serving = ref
-        const replaced = failedRef ?? skippedRef ?? startRef
-        const notice: GoAccountSwitch | undefined = serving === startRef ? undefined : {
+        // A bound account that is merely cooling down is paused, not replaced:
+        // balancing skips it for this request and the binding stays.
+        const pausedMain = balanced && failedRef === undefined && skippedRef === preferred
+        const skippedMain = skippedRef === preferred ? this.rejectedKeys.get(preferred)?.get(gateway) : undefined
+        const replaced = skippedMain !== undefined ? preferred : failedRef ?? skippedRef ?? preferred
+        const notice: GoAccountSwitch | undefined = serving === preferred || pausedMain ? undefined : {
           // The notice names the account the journey left: the first one that
           // failed this request, else the first one skipped for a remembered
           // rejection.
           fromRef: replaced,
           toRef: serving,
-          reason: switchReason ?? 'credential',
+          reason: skippedMain?.reason ?? switchReason ?? this.rejectedKeys.get(replaced)?.get(gateway)?.reason ?? 'credential',
           at: Date.now(),
         }
-        // Account observers persist selection and drive UI notices; a throwing
-        // observer must not turn an already-successful stream into a failure.
-        // A remembered rejection only pauses an account, so the binding stays; a
-        // real failure moves the session for good, and later turns follow it so
-        // the new account stays cache-warm instead of flip-flopping back.
-        if (sessionKey !== undefined && failedRef !== undefined && serving !== startRef) this.rememberSessionAccount(sessionKey, serving)
-        observe(() => this.options.onAccountSettled?.({ seq, generation: snapshot.generation, config: snapshot.config, ref: serving, notice }))
+        // Account observers track session selection and drive UI notices; a throwing
+        // observer must not turn an already-successful stream into a failure. The
+        // Host persists a promotion from this event, so a real failure moves the
+        // conversation for good while a remembered rejection only pauses it.
+        observe(() => this.options.onAccountSettled?.({
+          seq, generation: snapshot.generation, config: snapshot.config, ref: serving, notice,
+          ...(sessionAccount !== undefined && sessionId !== undefined ? { sessionId, sessionRevision: sessionAccount.revision } : {}),
+        }))
         observe(() => this.options.onAccountSwitch?.(notice, snapshot.config, seq))
       }
       try {
@@ -1038,16 +1119,16 @@ export class OpencodeGoAdapter extends LlmAdapter {
   /** Drop expired rejections so the maps stay bounded by the recent window. */
   private pruneRejectedKeys(now: number): void {
     for (const [ref, gateways] of this.rejectedKeys) {
-      for (const [gateway, until] of gateways) if (now >= until) gateways.delete(gateway)
+      for (const [gateway, { until }] of gateways) if (now >= until) gateways.delete(gateway)
       if (gateways.size === 0) this.rejectedKeys.delete(ref)
     }
   }
 
-  private rememberRejectedKey(ref: string, gateway: string, ttlMs = REJECTED_KEY_TTL_MS): void {
+  private rememberRejectedKey(ref: string, gateway: string, ttlMs: number, reason: GoAccountSwitch['reason']): void {
     const now = Date.now()
     this.pruneRejectedKeys(now)
-    const rejected = this.rejectedKeys.get(ref) ?? new Map<string, number>()
-    rejected.set(gateway, now + ttlMs)
+    const rejected = this.rejectedKeys.get(ref) ?? new Map()
+    rejected.set(gateway, { until: now + ttlMs, reason })
     this.rejectedKeys.set(ref, rejected)
     // Defensive cap: only account references are attempted, so this can only
     // evict under artificial reference churn. Expired entries were pruned first,

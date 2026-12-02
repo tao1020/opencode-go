@@ -1742,6 +1742,10 @@ type AccountCommand = {
     ref: string;
     plan: GoPlan;
 };
+interface GoSessionAccount {
+    ref: string;
+    notice?: GoAccountSwitch;
+}
 type SettingsWriteResult = 'applied' | 'rejected' | 'unknown';
 type AnalyticsRange = 'today' | '7d' | '30d' | '90d';
 interface AnalyticsQuery {
@@ -1816,6 +1820,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     interface TypertRemoteNamespaceMap {
         opencodeGoAccounts: {
             execute(command: AccountCommand): Promise<RemoteResult<SettingsWriteResult>>;
+            readSession(sessionId: string): Promise<RemoteResult<GoSessionAccount>>;
+            selectSession(sessionId: string, ref: string): Promise<RemoteResult<GoSessionAccount>>;
         };
     }
 }

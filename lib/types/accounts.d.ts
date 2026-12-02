@@ -1,5 +1,5 @@
 /** Serialized account commands, primary selection and official quota reads. */
-import { type SettingsWriteResult, type GoAccountSwitch, type AccountCommand, type GoUsage } from './contracts.ts';
+import { type SettingsWriteResult, type GoAccountSwitch, type GoSessionAccount, type AccountCommand, type GoUsage } from './contracts.ts';
 import { type CredentialProvider } from '@deepseek-ai/dsh-credentials';
 import type { GoAccountSettlement } from './adapter.ts';
 import { type OpencodeGoConfig } from './config.ts';
@@ -66,7 +66,7 @@ export declare function gatewayKeyRejectionTtlMs(failure: {
     providerRetryAfterMs?: number;
 }): number | undefined;
 type AccountCredentials = Pick<CredentialProvider, 'describe' | 'resolve' | 'set' | 'unset'>;
-/** One mount serializes account edits, credential writes and fallback promotion in memory. */
+/** Profile changes are serialized. Request selections belong to the individual session. */
 export declare class GoAccountManager {
     private readonly config;
     private readonly logger;
@@ -78,13 +78,8 @@ export declare class GoAccountManager {
     private settingsGeneration;
     private latestSeq;
     private notice;
-    /**
-     * Explicit account choices made in the UI. Routing compares this version, so
-     * a request started after the user picked an account may leave a conversation
-     * pinned to an older one and may trust a key the user just replaced.
-     */
-    private selectionSeq;
-    private selectedRef;
+    private sessionRevision;
+    private readonly sessions;
     constructor(config: () => OpencodeGoConfig, logger: {
         warn(message: string): void;
     });
@@ -104,13 +99,20 @@ export declare class GoAccountManager {
     /** A freshness fence prevents an old request from overriding a later user choice. */
     capture(): number;
     credentialChanged(): void;
-    /** An explicit account choice outranks the stickiness of every conversation. */
-    selection(): {
-        seq: number;
-        ref?: string;
-    };
-    private rememberSelection;
+    /**
+     * Bind a new conversation to the account its first request starts on. A
+     * balanced dispatch asks before the request; an existing binding — a manual
+     * pick or an earlier settlement — always wins, so later turns reuse it.
+     */
+    bindSessionAccount(sessionId: string, ref: string, config?: OpencodeGoConfig): (GoSessionAccount & {
+        revision: number;
+    }) | undefined;
     lastSwitch(): GoAccountSwitch | undefined;
+    sessionAccount(sessionId: string, config?: OpencodeGoConfig): GoSessionAccount & {
+        revision: number;
+    };
+    selectSession(sessionId: string, ref: string): GoSessionAccount;
+    removeSession(sessionId: string): void;
     settle(event: GoAccountSettlement): void;
 }
 /** The browser sends commands; the host owns credentials and metadata writes. */
@@ -120,6 +122,9 @@ export declare class GoAccountsService extends TypertRemoteService {
         manager: GoAccountManager;
     });
     execute(command: AccountCommand): Promise<SettingsWriteResult>;
+    readSession(sessionId: string): GoSessionAccount;
+    selectSession(sessionId: string, ref: string): GoSessionAccount;
+    private requireOwner;
 }
 interface UsageOptions {
     baseURL: () => string;
