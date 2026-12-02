@@ -1,5 +1,5 @@
 /** Request snapshots, SDK dispatch, deadlines and seamless account fallback. */
-import { type OpencodeGoModelLimits, type GoAccountSwitch, type ModelSource } from './contracts.ts';
+import { type OpencodeGoModelLimits, type GoAccountSwitch, type GoSessionAccount, type ModelSource } from './contracts.ts';
 import { type ResolvedRetryPolicy, type GenerateOptions, type ImageAttachmentAccess, type StreamChunk, LlmAdapter, type LlmModelInfo, type LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm';
 import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import type { Api, Model, Provider } from './sdk-types.ts';
@@ -104,6 +104,8 @@ export declare class OpencodeGoRequestExecutor {
 export interface GoAccountSettlement {
     seq: number;
     generation: number;
+    sessionId?: string;
+    sessionRevision?: number;
     config: OpencodeGoConfig;
     ref: string;
     notice?: GoAccountSwitch;
@@ -136,18 +138,28 @@ export interface OpencodeGoAdapterOptions extends OpencodeGoRequestExecutorOptio
     onCatalogWarning?: (warning: string) => void;
     /** Re-read picker models after a background catalog refresh commits. */
     onCatalogRefresh?: () => void;
+    /**
+     * A published catalog badge is about to change with the clock (a tariff window
+     * opening or closing). The mount asks open pickers to reread the catalog.
+     */
+    onBadgeStale?: () => void;
     /** Host account-state version for actual requests, captured before asynchronous model discovery. */
     accountGeneration?: () => number;
     /**
-     * Explicit account choices, versioned by the Host. A request started after a
-     * newer choice may leave the account its conversation is pinned to, and the
-     * account the user just picked or re-keyed is tried again without waiting out
-     * a rejection recorded before that choice.
+     * The account the Host has bound a conversation to, with a revision that
+     * advances on every manual pick and every promoted failure. A new revision
+     * outranks a rejection recorded before the choice.
      */
-    accountSelection?: () => {
-        seq: number;
-        ref?: string;
+    sessionAccount?: (sessionId: string, config: OpencodeGoConfig) => GoSessionAccount & {
+        revision: number;
     };
+    /**
+     * Bind a new conversation to the account its first request starts on, so
+     * later turns reuse that account's prompt cache. An existing binding wins.
+     */
+    bindSessionAccount?: (sessionId: string, ref: string, config: OpencodeGoConfig) => (GoSessionAccount & {
+        revision: number;
+    }) | undefined;
     /** Latest official remaining-quota reading per account reference. */
     accountQuota?: () => ReadonlyMap<string, QuotaReading>;
     /** Ask the Host to refresh quota for these accounts; routing never waits for it. */
@@ -193,22 +205,20 @@ export declare class OpencodeGoAdapter extends LlmAdapter {
     private credentialEpoch;
     /** Advances once per new conversation so balanced sessions spend accounts in turn. */
     private accountCursor;
-    /** Last explicit account choice the routing has already honored. */
-    private selectionSeq;
     /**
-     * Pins a balanced conversation to one account. Consecutive turns then reuse
-     * that account's prompt cache instead of re-sending the whole transcript to a
-     * different account every turn.
+     * The last Host session revision this adapter honored. A newer revision is a
+     * manual pick or a promoted failure, and it clears that account's rejection.
+     * Bounded so a long-lived host cannot grow it without limit.
      */
-    private readonly sessionAccounts;
-    /**
-     * Records the account a conversation is pinned to. The map is bounded so a
-     * long-lived host cannot grow it without limit; re-inserting moves a session
-     * to the recent end, so the oldest entry is the one evicted.
-     */
-    private rememberSessionAccount;
+    private readonly sessionRevisions;
+    /** Remember the revision just honored, evicting the least recently seen id. */
+    private noteSessionRevision;
     /** Monotonic sequence of the latest request this adapter started. */
     private callSeq;
+    /** Pending reload for the next tariff-window flip; unref'd, so it never holds the Host open. */
+    private badgeClock;
+    /** Schedules of the models the latest listing published a badge decision for. */
+    private badgeSchedules;
     private nextCallSequence;
     constructor(options: OpencodeGoAdapterOptions);
     /**
@@ -244,7 +254,31 @@ export declare class OpencodeGoAdapter extends LlmAdapter {
      * Synchronous by contract; the live configuration is readable without I/O.
      */
     imageRequestTarget(_provider: string, _model: string, image: ImageAttachmentRef): CompatibleImageRequestTarget;
+    /**
+     * Advertise the route's models, each Go row with the quota badge it carries right
+     * now. `badge` travels only this catalog path: DSH 0.2.2+ hands it to whichever
+     * contribution holds the single-occupant model-label slot, so Go rows keep their
+     * badge even while another plugin renders the picker (#125). An older registry
+     * drops the key, and exact-route resolution never carries it into a request.
+     */
     listModels(_provider: string): Promise<readonly LlmModelInfo[]>;
+    /**
+     * The badge publisher for one listing, or undefined while the route publishes
+     * none: the Free route never does, and the Go route stops as soon as the reader
+     * turns multipliers off. A published badge would otherwise come straight back
+     * through the Host's own label fallback once this plugin vacates the slot.
+     */
+    private badgePublisherOf;
+    /**
+     * Published badges are a snapshot of the clock, so ask the pickers to reread the
+     * catalog when the next tariff window flips. Every listing re-arms the clock from
+     * the schedules of the rows it actually published a badge decision for (none while
+     * the route publishes no badge), and the reload that follows arms the next window
+     * by itself. A Host without the event (DSH 0.2.1) rereads nothing, which is also
+     * where no badge exists to go stale.
+     * @param schedules - when omitted, the clock restarts from the last listing's schedules.
+     */
+    private armBadgeClock;
     resolveModel(_provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;
     /** Capture limits and protocol before discovery can yield to a settings update. */
     private modelSnapshot;

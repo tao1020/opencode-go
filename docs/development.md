@@ -27,20 +27,21 @@ Vitest tests are organized by domain:
 
 | Test file | Coverage |
 | --- | --- |
- `plugin.spec.ts` | Cordis mounting/unloading, native SettingsForms/profile writes, hot configuration (`retryPolicy`, visibility), RPC and public exports |
-| `accounts.spec.ts` | Account CRUD, 20-account cap, serial writes, failed-write cleanup, fallback/promotion (`quota`/`credential` promote, transient `rate-limit` borrows backup without reordering), round-robin balancing, stale calls and per-failure cooldowns (`Retry-After`/15s for `RATE_LIMIT`, 5m for `QUOTA`/credential) |
+| `plugin.spec.ts` | Cordis mounting/unloading, native SettingsForms/profile writes, hot configuration (`retryPolicy`, visibility, catalog badge reloads), RPC and public exports |
+| `accounts.spec.ts` | Account CRUD, 20-account cap, serial writes, failed-write cleanup, per-conversation main account (`readSession`/`selectSession`, revision fencing, binding a new balanced conversation), fallback/promotion (`quota`/`credential` promote the conversation's account, transient `rate-limit` borrows backup, balancing also allows promotion), stale calls, quota-aware rotation and per-failure cooldowns (`Retry-After`/15s for `RATE_LIMIT`, 1h for `QUOTA`/`REGION_RESTRICTED`, 5m for credential) |
 | `free.spec.ts` | Dual route lifecycle, public Bearer fallback, official-HTTPS-only saved-key binding, account retry and credential deadlines |
 | `free-channel.spec.ts`, `free-transport.spec.ts` | Free failure classification, Retry-After/backoff, cancellation, transport isolation, stream-budget-derived SOCKS relay idle limits and coexistence with Go |
 | `pricing.spec.ts` | Catalog tariff validation, TTL-keyed cache write pricing, recurring peak vs effective-date multiplier breakdown, transition boundary timestamps and Free-model eligibility |
 | `quota-estimate.spec.ts` | Per-plan request-budget estimation, active window bottleneck resolution, normalized quota multipliers and compact formatting |
+| `model-badge.spec.ts` | Host catalog badge (`LlmModelInfo.badge`, DSH 0.2.2+) resolution: free, off-peak and peak tones per plan, no badge for unpriced or Free-channel rows, and active-plan resolution |
 | `catalog.spec.ts` | Discovery, model limits/visibility, gateway price projection, dual directories, ETag/disk cache, endpoint isolation and bounded transport |
 | `config-validation.spec.ts` | Base-URL credential rejection with redacted diagnostics, proxy userinfo acceptance, thinking-budget and `retryPolicy` schema bounds |
 | `socks-tunnel.spec.ts` | Loopback SOCKS relay: allowed-target enforcement, authentication, stream-budget-derived idle budget, idle teardown/reset and IPv4/IPv6 normalisation |
 | `theme.client.spec.ts`, `appearance-theme.spec.ts` | Native/Classic token resolution, neutral Host-token fallbacks, host font inheritance, WCAG 1.4.11 3:1 control boundaries and `--go-track` quota bar contrast |
 | `sidebar-page.client.spec.tsx`, `sidebar-page-registration.client.spec.tsx` | Opt-in 7-tab console page (`sidebar.panellist` + `main`), dynamic pair registration, staged-only save bar, immediate provider failure alerts and locale copy |
 | `settings-nav-icon.client.spec.tsx`, `icon.client.spec.tsx` | `GO_ROW_GEOMETRY` hand-drawn `go` mark, DSH 0.2.2+ `settings.section.icon` seat, older-host CSS-mask DOM fallback, and the SVG package icon pinned to the same geometry and palette |
-| `model-label.client.spec.tsx` | Composer `conversation.input.model.label` slot registration at yielding priority `137` (with collision backoff and warning), shared catalog RPC deduplication, live peak transition clock and immediate slot disposal when `showModelMultiplier` is turned off |
-| `adapter.spec.ts` | Requests, capacity limits, `providerRetryPolicy`, session/attribution headers, immutable request snapshots, cancellation and timeouts |
+| `model-label.client.spec.tsx` | Composer `conversation.input.model.label` slot registration at yielding priority `137` (with collision backoff and warning), single-slot election against the real `SlotCore`, catalog-badge parity with the plugin's own label, reproduction of another provider's catalog badge in the host order (a malformed badge never throws), the published badge shown until the live catalog answers, shared catalog RPC deduplication, live peak transition clock and immediate slot disposal when `showModelMultiplier` is turned off |
+| `adapter.spec.ts` | Requests, capacity limits, `providerRetryPolicy`, session/attribution headers, immutable request snapshots, cancellation, timeouts, and catalog badge publication (`listModels`) with its tariff-window reload clock |
 | `protocols.spec.ts` | Reasoning levels, protocol overrides, OpenAI/Anthropic/Google serialization and signed Google parts |
 | `conversion.spec.ts` | Independent tool messages, replay signatures, context conversion, durable image offload, per-request budgets and stream contracts |
 | `usage.spec.ts`, `usage.client.spec.tsx` | Official quota reads, current-account selection, 5 input pill styles + border toggle, active-model remaining call estimates, fallback notices and accessibility |
@@ -77,16 +78,18 @@ The settings UI uses a single Save gesture: only the **Advanced settings** tab s
 
 ### Account fallback and cooldowns
 
-Account commands and automatic primary-account promotion share one in-memory serial queue. Credential, quota, rate-limit and region failures can try the next account only before output or positive token usage, and balancing counts as allowing that fallback:
+The adapter snapshots the conversation's main account before dispatch and tries it first. The manager's session table is the single source of truth: the host's account service remembers each conversation's main account and bumps its revision on every manual pick and every promoted failure. A newer revision clears that account's rejection, so the first request after a switch retries the chosen account immediately instead of routing around it.
 
-- **`AUTH` / `INVALID_CREDENTIAL`**: cools down the rejected key for 5 minutes (`REJECTED_KEY_TTL_MS`) and promotes the serving backup account to the first position when `autoSwitch` is enabled.
-- **`QUOTA` / `REGION_RESTRICTED`**: cools down the account for an hour (`UNAVAILABLE_KEY_TTL_MS`), so a month-long quota or a model outside the account's privacy region is not retried every few minutes; the serving backup is promoted in the same way.
-- **`RATE_LIMIT` (transient HTTP 429)**: cools down the key for upstream `providerRetryAfterMs` (defaulting to 15 seconds, bounded to `[1s, 5m]`) and borrows the backup account without rewriting the saved account order.
-- **Explicit choices**: `select` and `replace-key` bump the manager's selection version. The next request clears pinned conversations, resets the rotation cursor and drops that account's rejection, so the account the user just picked or re-keyed is tried immediately.
+Profile edits use a serial queue. Eligible failures before output or positive token usage scan the saved order from the first entry, skipping already-tried and cooled-down accounts when another candidate is available. Session revisions fence outcomes from before a manual account switch. Balancing binds a new conversation to its first account (`bindSessionAccount`), so later turns reuse that account's prompt cache; a cooling main account is skipped for that request only and keeps its binding. Promotion moves only the conversation that failed — new conversations still start from the saved order's first account.
+
+- **`QUOTA` / `REGION_RESTRICTED`**: cools down the account for an hour (`UNAVAILABLE_KEY_TTL_MS`), so a month-long quota or a model outside the account's privacy region is not retried every few minutes; the serving backup becomes the conversation's main account when `autoSwitch` or `balanceAccounts` is enabled.
+- **`AUTH` / `INVALID_CREDENTIAL`**: cools down the rejected key for 5 minutes (`REJECTED_KEY_TTL_MS`) and promotes the serving backup in the same way.
+- **`RATE_LIMIT` (transient HTTP 429)**: cools down the key for upstream `providerRetryAfterMs` (defaulting to 15 seconds, bounded to `[1s, 5m]`) and borrows the backup account without rewriting the saved account order or the conversation's main account.
+- **Explicit choices**: the composer's account pill calls `selectSession`, which bumps that conversation's revision so the next turn retries the chosen account instead of routing around it. Re-keying an account (`replace-key`) clears the new credential's rejection when the plugin hears `credentials/reference-updated`.
 
 ### Quota-aware rotation
 
-Balancing ranks the starting account of a new conversation by the monthly allowance each account still holds (`src/quota-plan.ts`):
+Balancing picks the starting account of a new conversation (one the host has not bound yet) by the monthly allowance each account still holds (`src/quota-plan.ts`):
 
 - Allowance that refills within `QUOTA_EXPIRING_WEEK_MS` (7 days) while more than `QUOTA_EXPIRING_WEEK_SHARE` (15%) remains, or within `QUOTA_EXPIRING_SOON_MS` (3 days) while at least `QUOTA_EXPIRING_SOON_SHARE` (10%) remains, is spent first — soonest refill first; otherwise the fullest account leads.
 - The rotation's own pick is kept unless the leader is at least `QUOTA_MARGIN` (30 percentage points) fuller, or the leader is about to lose its allowance, so near-equal accounts keep alternating and deep conversations keep their prompt cache.
@@ -104,7 +107,7 @@ Alongside npm releases (`npm publish`), the repository synchronously tracks **ex
 - `.gitignore` keeps `*.tgz` ignored globally except `!/dsh-opencode-go-*.tgz`, and `.gitattributes` marks `*.tgz binary`.
 - Whenever a version is bumped (`package.json` and `src/client/build-info.ts`) or any packed file (`src/` → `lib/`, `README*.md`, `docs/*.md`, `CHANGELOG.md`, etc.) changes, run `npm run compile` and then `npm run pack:release`. `pack:release` deletes any previous `dsh-opencode-go-*.tgz` in the root, packs the new `dsh-opencode-go-<version>.tgz`, and runs `check:pack` to verify byte-for-byte parity with the workspace.
 
-The tarball ships `scripts/licenses/pi-1.5.0-LICENSE` next to `lib/vendor-licenses.txt` so the reference in `THIRD_PARTY_NOTICES.md` resolves inside the installed package. `CHANGELOG.md` and `SECURITY.md` are part of the tarball as well, so release notes and the security policy install with the package. The current release line is `0.7.0`: it merges upstream 0.4.6 → 0.5.1 (quota alerts and call estimation, connection probe, model sorting and batch toggles with undo, account and switcher rework, appearance Bento previews, usage amount trend and cache-hit column, model multipliers, `retryPolicy`, SOCKS5 IPv6 literal fix, vector icon) on top of the fork's multi-account request balancing with per-session affinity and its local privacy guard. `npm run check:hygiene` runs inside `verify`, so CI enforces source hygiene without a separate workflow step.
+The tarball ships `scripts/licenses/pi-1.5.0-LICENSE` next to `lib/vendor-licenses.txt` so the reference in `THIRD_PARTY_NOTICES.md` resolves inside the installed package. `CHANGELOG.md` and `SECURITY.md` are part of the tarball as well, so release notes and the security policy install with the package. The current release line is `0.8.0`: it merges upstream 0.5.2 → 0.5.3 (per-conversation main account, catalog badges, quota card that follows the conversation, settings text hierarchy) on top of the fork's multi-account request balancing with quota-aware rotation, region-aware cooldowns and its local privacy guard. `npm run check:hygiene` runs inside `verify`, so CI enforces source hygiene without a separate workflow step.
 
 ## Package icon
 
