@@ -33,7 +33,7 @@ export function resolveFreeRuntime(): string {
     const binary = join(dirname(manifest), 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun')
     if (nativeBinary(binary)) return binary
   } catch { /* Optional runtime installation may have been omitted. Go still works. */ }
-  throw new LlmError('OpenCode Free requires the bundled Bun runtime. Reinstall dsh-opencode-go with optional dependencies enabled.', 'MISSING_BUN_RUNTIME')
+  throw LlmError.fromFailure({ message: 'OpenCode Free requires the bundled Bun runtime. Reinstall dsh-opencode-go with optional dependencies enabled.', code: 'MISSING_BUN_RUNTIME' })
 }
 
 export function freeWorkerPath(): string {
@@ -42,5 +42,5 @@ export function freeWorkerPath(): string {
   // Bun also runs the source worker during development and source-based tests.
   const source = fileURLToPath(new URL('./free-http-worker.ts', import.meta.url))
   if (existsSync(source)) return source
-  throw new LlmError('OpenCode Free HTTP worker is missing from the installed package.', 'MISSING_BUN_RUNTIME')
+  throw LlmError.fromFailure({ message: 'OpenCode Free HTTP worker is missing from the installed package.', code: 'MISSING_BUN_RUNTIME' })
 }

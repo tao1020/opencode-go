@@ -135,7 +135,7 @@ export declare const DEFAULT_RETRY_INITIAL_DELAY_MS = 500;
 /** Accommodate OpenCode Go 429 Retry-After headers (typically 15–18s) out of the box. */
 export declare const DEFAULT_RETRY_MAX_DELAY_MS = 30000;
 export declare const DEFAULT_RETRY_JITTER_RATIO = 0.1;
-export declare const DEFAULT_RETRYABLE_CODES: readonly ["EMPTY_RESPONSE", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"];
+export declare const DEFAULT_RETRYABLE_CODES: readonly ["EMPTY_RESPONSE", "INVALID_TOOL_ARGUMENTS", "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT"];
 export interface GoRetryBackoffConfig {
     initialDelayMs?: number;
     maxDelayMs?: number;

@@ -59,7 +59,7 @@ const FAILURE_TEXT = Object.freeze({
 
 /** Throw one fixed-code failure. Never attach a cause or dynamic text. */
 function fail(code: keyof typeof FAILURE_TEXT): never {
-  throw new LlmError(FAILURE_TEXT[code], code)
+  throw LlmError.fromFailure({ message: FAILURE_TEXT[code], code })
 }
 
 /** One daemon mapping. `originalType: 'number'` restores an exact numeric JSON value. */

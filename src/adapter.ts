@@ -288,10 +288,10 @@ export class OpencodeGoRequestExecutor {
     if (privacyEnabled && privacyCandidate && !privacyRoute) {
       // Approved for Flash, but the catalog reported a protocol this client
       // cannot mask. Fail before upstream instead of silently bypassing.
-      throw new LlmError('llm-opencode-go: privacy is enabled but the Flash model uses an unsupported protocol', 'PRIVACY_UNSUPPORTED_PROTOCOL')
+      throw LlmError.fromFailure({ message: 'llm-opencode-go: privacy is enabled but the Flash model uses an unsupported protocol', code: 'PRIVACY_UNSUPPORTED_PROTOCOL' })
     }
     if (privacyEnabled && privacyRoute && this.options.privacy === undefined) {
-      throw new LlmError('llm-opencode-go: privacy is enabled but no mask client is configured', 'PRIVACY_SERVICE_UNAVAILABLE')
+      throw LlmError.fromFailure({ message: 'llm-opencode-go: privacy is enabled but no mask client is configured', code: 'PRIVACY_SERVICE_UNAVAILABLE' })
     }
     // A live disable takes effect immediately: the client is not invoked.
     const privacy = privacyEnabled && privacyRoute ? this.options.privacy : undefined

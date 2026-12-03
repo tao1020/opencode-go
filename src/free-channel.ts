@@ -34,10 +34,10 @@ export class FreeChannelState {
 
   assertReady(config: Network): void {
     const until = this.cooldownUntil(config)
-    if (until !== undefined) throw new LlmError(
-      `OpenCode Free is cooling down until ${new Date(until).toISOString()} (${Math.ceil((until - Date.now()) / 1000)}s remaining). Retry after the cooldown ends.`,
-      'FREE_COOLDOWN',
-    )
+    if (until !== undefined) throw LlmError.fromFailure({
+      message: `OpenCode Free is cooling down until ${new Date(until).toISOString()} (${Math.ceil((until - Date.now()) / 1000)}s remaining). Retry after the cooldown ends.`,
+      code: 'FREE_COOLDOWN',
+    })
   }
 
   begin(config: Network): FreeAttemptTicket {

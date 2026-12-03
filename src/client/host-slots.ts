@@ -40,7 +40,8 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     'settings.section.icon': {
       kind: 'list'
       scope: 'root'
-      owner: { size?: number }
+      inline: true
+      owner: { size: number; active: boolean }
     }
   }
 }

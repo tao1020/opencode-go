@@ -3,6 +3,26 @@
 本文件记录 dsh-opencode-go 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.0] - 2026-12-03
+
+### Changed
+
+- **依赖基线升级到 DSH `0.2.3-alpha.3`**：`engines.dsh` 与全部 `@deepseek-ai/*` peer/dev 依赖同步到 `0.2.3-alpha.3`，Cordis 4.2.0-alpha.2、Schemastery 3.20.0-alpha.2。最低宿主版本提高，属于破坏性变更，故本轮按 minor 发版。
+- `internal/config` 监听改用 Cordis 4.2 的派发契约：首个参数是 owning `Fiber`、`this` 为 null，校验改为比较 `fiber.ctx`；旧写法在新宿主上会让设置写入校验被静默跳过。
+- 自定义 `LlmError` code 一律改走 `LlmError.fromFailure({ message, code })`（构造器只接受内置 failure code）。
+- `settings.section.icon` 声明与 `owner` 回调对齐官方新形状（`{ kind: 'list', scope: 'root', inline: true, owner: { size, active } }`）。
+- 默认重试码表新增 `INVALID_TOOL_ARGUMENTS`，与宿主 0.2.3 的默认策略一致。
+
+### Fixed
+
+- 修复设置页两个账号都显示读取失败、红字 `typert gateway: opencodeGoUsage/readAccount: active Service "opencodeGoUsage" is unavailable`：插件自带的 `@deepseek-ai/dsh-typert-protocol@0.2.1-rc.5` 用 `ctx.root` 取调用访问器，Cordis 4.2 对未注入属性抛 `cannot get property "root" without inject`，导致 `opencodeGoUsage`、`opencodeGoAccounts`、`opencodeGoModels`、`opencodeGoAnalytics` 四个远程服务构造全部失败、网关取不到服务。升级基线后四个服务恢复正常，`tests/usage.spec.ts` 增加 `ctx.get('opencodeGoUsage')` 回归断言。
+- 实时配置（LiveConfig 引用）在校验前先解引用并深拷贝，避免 `$.enabled expected boolean but got [object Object]` 与 `Cannot assign to read only property` 两类宿主侧报错。
+
+### Tests
+
+- 新增 `tests/support/browser-module.ts`：在 jsdom 里执行官方 `ui-primitives` / `ui-slots` 浏览器 module-loader bundle（含内嵌 chunk 与懒加载语法包），测试与 Web 客户端使用同一份组件实现。
+- 全量 1349 passed / 1 skipped；`npm run verify`、`npm run check:pack` 通过。
+
 ## [0.8.1] - 2026-12-03
 
 ### Changed

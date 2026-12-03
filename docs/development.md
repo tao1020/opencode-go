@@ -1,6 +1,6 @@
 # Development
 
-The development and full-acceptance baseline is DSH `0.2.1-rc.5`, Cordis `4.0.5` and Schemastery `3.18.5`. The published package requires DSH `>=0.2.1-rc.5`, Cordis `^4.0.5`, `@deepseek-ai/dsh-brand >=0.2.1-rc.5` and `@deepseek-ai/schemastery >=3.18.5 <4` as Host-provided peer dependencies. Install the locked dependencies with `npm ci`.
+The development and full-acceptance baseline is DSH `0.2.3-alpha.3`, Cordis `4.2.0-alpha.2` and Schemastery `3.20.0-alpha.2`. The published package requires DSH `>=0.2.3-alpha.3`, Cordis `~4.2.0-alpha.2`, `@deepseek-ai/dsh-brand >=0.2.3-alpha.3` and `@deepseek-ai/schemastery ~3.20.0-alpha.2` as Host-provided peer dependencies. Install the locked dependencies with `npm ci`.
 
 ## Commands
 
@@ -107,7 +107,7 @@ Alongside npm releases (`npm publish`), the repository synchronously tracks **ex
 - `.gitignore` keeps `*.tgz` ignored globally except `!/dsh-opencode-go-*.tgz`, and `.gitattributes` marks `*.tgz binary`.
 - Whenever a version is bumped (`package.json` and `src/client/build-info.ts`) or any packed file (`src/` → `lib/`, `README*.md`, `docs/*.md`, `CHANGELOG.md`, etc.) changes, run `npm run compile` and then `npm run pack:release`. `pack:release` deletes any previous `dsh-opencode-go-*.tgz` in the root, packs the new `dsh-opencode-go-<version>.tgz`, and runs `check:pack` to verify byte-for-byte parity with the workspace.
 
-The tarball ships `scripts/licenses/pi-1.5.0-LICENSE` next to `lib/vendor-licenses.txt` so the reference in `THIRD_PARTY_NOTICES.md` resolves inside the installed package. `CHANGELOG.md` and `SECURITY.md` are part of the tarball as well, so release notes and the security policy install with the package. The current release line is `0.8.1`: it merges upstream 0.5.3 plus the follow-up session-isolation fix (pending fallbacks survive other sessions being removed, and a reused session ID never inherits an old outcome) on top of the fork's multi-account request balancing with quota-aware rotation, region-aware cooldowns and its local privacy guard. `npm run check:hygiene` runs inside `verify`, so CI enforces source hygiene without a separate workflow step.
+The tarball ships `scripts/licenses/pi-1.5.0-LICENSE` next to `lib/vendor-licenses.txt` so the reference in `THIRD_PARTY_NOTICES.md` resolves inside the installed package. `CHANGELOG.md` and `SECURITY.md` are part of the tarball as well, so release notes and the security policy install with the package. The current release line is `0.9.0`: it merges upstream 0.5.3 plus the follow-up session-isolation fix (pending fallbacks survive other sessions being removed, and a reused session ID never inherits an old outcome) on top of the fork's multi-account request balancing with quota-aware rotation, region-aware cooldowns and its local privacy guard. `npm run check:hygiene` runs inside `verify`, so CI enforces source hygiene without a separate workflow step.
 
 ## Package icon
 

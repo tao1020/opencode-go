@@ -9,7 +9,7 @@ import {
   Switch,
   Tag,
   IconChevronDownOutlineRegular as ChevronDown,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   type en,
   formatDateTime,
