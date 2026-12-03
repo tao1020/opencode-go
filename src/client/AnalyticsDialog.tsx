@@ -1,6 +1,6 @@
 /** Official workspace history, built from a single Console snapshot. */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { DEFAULT_OPENCODE_GO_THEME, type AnalyticsDayRow, type AnalyticsExport, type AnalyticsModelRow, type AnalyticsQuery, type AnalyticsRange, type AnalyticsReport, type AnalyticsTotals, type GoAccount, type GoUsage, type OpencodeGoTheme } from '../contracts.ts'
 import { themeStyle, useGoThemeTokens, type en } from './presentation.ts'
 import css from './AnalyticsDialog.module.css'

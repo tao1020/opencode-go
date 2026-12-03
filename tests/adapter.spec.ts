@@ -1004,7 +1004,9 @@ describe("session routing", () => {
       const fork = ctx.sessions.fork(parent)
       const child = ctx.sessions.create(SessionId(randomUUID()), { meta: { parentSession: parent.id, origin: 'subagent', delegationDepth: 1 } })
       prompt(child, 'delegated task')
-      expect(fork.header.parentSession).toBe(parent.id)
+      // SessionStore.fork yields an independent seeded session; only explicit
+      // subagent children carry a parentSession link now.
+      expect(fork.header.parentSession).toBeUndefined()
       expect(fork.header.isSeeded).toBe(true)
       expect(fork.deriveMessages()).toEqual(parent.deriveMessages())
       expect(child.header.origin).toBe('subagent')
@@ -1298,7 +1300,7 @@ describe("provider retry policy", () => {
       expect(ctx.llm.providerRetryPolicy('dsh-opencode-go')).toEqual({
         mode: 'normal',
         maxRetries: 7,
-        retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
+        retryableCodes: ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
         initialDelayMs: 500,
         maxDelayMs: 45_000,
         jitterRatio: 0.2,

@@ -14,6 +14,17 @@ import {
 import * as OpencodeGo from '../src/index.ts'
 import { apply } from '../src/index.ts'
 import { configOf, context, mountRemotes, invokeRemote } from './support/host.ts'
+
+/** Project volatile `{ get() }` fields into the plain values a saved profile holds. */
+function plain(config: Record<string, unknown>): Record<string, unknown> {
+  return structuredClone(Object.fromEntries(Object.entries(config).map(([key, value]) => [
+    key,
+    value !== null && typeof value === 'object' && typeof (value as { get?: unknown }).get === 'function'
+      ? (value as { get: () => unknown }).get()
+      : value,
+  ])))
+}
+
 import { closeMockGateways, listingBody, mockGateway, textEvents, fullLiveListing } from './support/gateway.ts'
 import SettingsForms from '@deepseek-ai/dsh-settings'
 import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -797,11 +808,20 @@ describe('profile forms and live configuration', () => {
     // The persistence boundary delegates validation and hot updates to the real Loader.
     ctx.provide('configEditor', {
       entries: () => [entry],
-      configuration: () => [{ entry, inherited: {}, override: structuredClone(entry.options.config) }],
+      // The Loader retains volatile fields as `{ get() }` references; project
+      // them into the plain values a persisted configuration document carries.
+      configuration: () => [{ entry, inherited: {}, override: plain(entry.options.config) }],
       edit: async (_entry: unknown, change: (current: Record<string, unknown>, inherited: Record<string, unknown>) => unknown) => {
-        const next = change(structuredClone(entry.options.config ?? {}), {})
-        const validated = fiber.ctx.waterfall(fiber, 'internal/config', next, () => next)
+        const next = change(plain(entry.options.config ?? {}), {})
+        const validated = fiber.ctx.waterfall('internal/config', fiber, () => next)
+        // The Loader deep-merges into the row it already holds. Give it a plain
+        // copy of the current document so the merge cannot mutate the live row
+        // the change was derived from, and compare against that original.
+        entry.options.config = plain(entry.options.config ?? {}) as never
         await entry.update({ config: validated as object })
+        // A profile document carries plain values: keep the stubbed editor's
+        // stored row the same shape the real document round-trip produces.
+        entry.options.config = plain(entry.options.config ?? {}) as never
       },
     } as never)
     await ctx.plugin(SettingsForms)
@@ -939,11 +959,11 @@ describe('profile forms and live configuration', () => {
 
   it('declares the current host baseline and retains both published entry exports', async () => {
     const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-    for (const version of ['0.2.1-rc.4', '0.2.0', '0.1.6']) expect(satisfies(version, pkg.engines.dsh, { includePrerelease: true })).toBe(false)
-    for (const version of ['0.2.1-rc.5', '0.2.1', '0.3.0']) expect(satisfies(version, pkg.engines.dsh, { includePrerelease: true })).toBe(true)
-    expect(satisfies('4.0.5', pkg.peerDependencies['@deepseek-ai/cordis'])).toBe(true)
-    expect(satisfies('4.1.0', pkg.peerDependencies['@deepseek-ai/cordis'])).toBe(true)
-    expect(satisfies('4.0.4', pkg.peerDependencies['@deepseek-ai/cordis'])).toBe(false)
+    for (const version of ['0.2.3-alpha.2', '0.2.2', '0.1.6']) expect(satisfies(version, pkg.engines.dsh, { includePrerelease: true })).toBe(false)
+    for (const version of ['0.2.3-alpha.3', '0.2.3', '0.3.0']) expect(satisfies(version, pkg.engines.dsh, { includePrerelease: true })).toBe(true)
+    expect(satisfies('4.2.0-alpha.2', pkg.peerDependencies['@deepseek-ai/cordis'], { includePrerelease: true })).toBe(true)
+    expect(satisfies('4.2.0', pkg.peerDependencies['@deepseek-ai/cordis'])).toBe(true)
+    expect(satisfies('4.1.0', pkg.peerDependencies['@deepseek-ai/cordis'], { includePrerelease: true })).toBe(false)
     for (const entry of ['.', './client']) {
       expect(pkg.exports[entry]).toMatchObject({ types: expect.stringMatching(/\.d\.ts$/), default: expect.stringMatching(/\.js$/) })
       expect((await readFile(new URL('../' + pkg.exports[entry].default, import.meta.url))).byteLength).toBeGreaterThan(0)

@@ -20,4 +20,4 @@ Every push and pull request runs the full acceptance pipeline on Ubuntu and Wind
 
 - **Zero external network access in tests**: `tests/setup.ts` assigns each test an isolated temporary `DSH_HOME`, supplies synthetic `/models` fixtures, permits only loopback (`127.0.0.1` / `[::1]`) and `.invalid` test endpoints, and blocks external network calls.
 - **No real credentials in automated tests**: All account, usage and analytics tests run against local loopback HTTP/SOCKS fixtures using synthetic keys.
-- **Host compatibility probe**: The CI workflow `.github/workflows/verify.yml` enforces the pinned `0.2.1-rc.5` baseline on `core` and `install-pnpm`, and includes an advisory `compat-dsh-0-2-2` job that installs the packed tarball against the `0.2.2` host stack and runs `scripts/installed-smoke.mjs`.
+- **Host compatibility probe**: The CI workflow `.github/workflows/verify.yml` enforces the pinned `0.2.3-alpha.3` baseline on `core` and `install-pnpm`, and includes an advisory `compat-dsh-0-2-3-alpha` job that installs the packed tarball against the `0.2.3-alpha.3` host stack and runs `scripts/installed-smoke.mjs`.

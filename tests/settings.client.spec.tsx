@@ -27,7 +27,7 @@ import { runInNewContext } from 'node:vm'
 import * as React from 'react'
 import * as jsx from 'react/jsx-runtime'
 import { Context } from '@deepseek-ai/cordis'
-import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
+import * as primitives from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { LocaleRuntime as HostLocaleRuntime, LocaleSettings } from '@deepseek-ai/dsh-client-locale/client'
 import type { ModelDirectoryState } from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { UsagePill, SidebarQuota, type UsagePillProps, type SidebarQuotaProps } from '../src/client/UsagePill.tsx'
@@ -1651,7 +1651,7 @@ describe("installed Host localization", () => {
     const table = new Map<string, unknown>([
       ['react', React], ['react/jsx-runtime', jsx],
       ['@deepseek-ai/dsh-client-store', store],
-      ['@deepseek-ai/dsh-client-ui-primitives', primitives],
+      ['@deepseek-ai/dsh-client-ui-primitives/client', primitives],
     ])
     type Exports = { LocaleRuntime: typeof HostLocaleRuntime }
     let registration: { factory: (require: (id: string) => unknown) => Exports } | undefined
@@ -1880,7 +1880,7 @@ describe('typed ConfigForm immediate writes and advanced drafts', () => {
     const retryPolicy = {
       mode: 'normal',
       maxRetries: 8,
-      retryableCodes: ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
+      retryableCodes: ['EMPTY_RESPONSE', 'INVALID_TOOL_ARGUMENTS', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT'],
       backoff: { initialDelayMs: 500, maxDelayMs: 45000, jitterRatio: 0.1 },
     }
     expect(host.mutate).toHaveBeenCalledExactlyOnceWith(

@@ -264,13 +264,29 @@ export function installHostSettings(ctx: Context): void {
     settingsCtx.on('settings/document-updated', ns => { if (ns === PROFILE_ENTRY_ID) migrateSavedProfile() })
     migrateSavedProfile()
   })
-  ctx.on('internal/config', function (_raw, next) {
+  // Cordis 4.2 dispatches `internal/config` as `(fiber, next)` with no `this`;
+  // the first payload is the plugin instance whose config is being resolved.
+  ctx.on('internal/config', function (fiber: unknown, next: () => unknown) {
     const value = next()
-    if (this !== ctx.fiber) return value
-    const raw = value as { apiKeyEnv?: unknown; baseURL?: unknown; usagePillStyle?: unknown; usagePillBorder?: unknown }
+    // Cordis 4.2 hands us the owning Fiber, whose `ctx` is this plugin's context.
+    if ((fiber as { ctx?: unknown } | null)?.ctx !== ctx) return value
+    // The Loader re-resolves its own committed row, where volatile fields are live
+    // `{ get }` references (possibly mixed with plain values from a partial
+    // update). Read them back into the plain document the schema validates.
+    let live = false
+    const unwrapped = Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, field]) => {
+      if (field !== null && typeof field === 'object' && typeof (field as { get?: unknown }).get === 'function') {
+        live = true
+        return [key, (field as { get: () => unknown }).get()]
+      }
+      return [key, field]
+    }))
+    // A live reference hands back frozen values; the schema parses in place.
+    const plain = live ? structuredClone(unwrapped) : unwrapped
+    const raw = plain as { apiKeyEnv?: unknown; baseURL?: unknown; usagePillStyle?: unknown; usagePillBorder?: unknown }
     if (typeof raw.apiKeyEnv === 'string') assertApiKeyEnv(raw.apiKeyEnv)
-    validateGoConfig(PlainConfig(value))
-    let migrated = value as Record<string, unknown>
+    validateGoConfig(PlainConfig(plain as unknown as OpencodeGoConfig))
+    let migrated = plain
     if (typeof raw.baseURL === 'string') {
       const nextBase = migrateGatewayBaseURL(raw.baseURL)
       if (nextBase !== raw.baseURL) migrated = { ...migrated, baseURL: nextBase }

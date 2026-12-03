@@ -1,7 +1,7 @@
 /** Overview tab: live KPIs, current account with inline switcher, cold-start guide and interactive 7-day chart. */
 import css from './OverviewPage.module.css'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Button, Switch, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Switch, Tag } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { isModelEnabled, type AnalyticsReport, type GoUsage } from '../../contracts.ts'
 import { historyMoney, historyNumber } from '../AnalyticsDialog.tsx'
 import { formatDateTime, type en } from '../presentation.ts'

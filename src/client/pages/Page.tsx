@@ -1,7 +1,7 @@
 /** Sidebar `main` page shell: brand header, tab strip, crash boundary and save bar. */
 import css from './Page.module.css'
 import { Component, useEffect, useRef, type ReactNode } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { themeStyle, useGoThemeTokens } from '../presentation.ts'
 import { GoRowIcon } from '../GoMark.tsx'
 import { setPageTab, usePageTab } from './nav.ts'

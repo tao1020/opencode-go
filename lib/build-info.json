@@ -1,12 +1,13 @@
 {
-  "version": "0.8.1",
+  "version": "0.9.0",
   "clientExternals": [
     "react",
     "react/jsx-runtime",
     "@deepseek-ai/cordis",
     "@deepseek-ai/dsh-client-store",
     "@deepseek-ai/dsh-client-ui-slots",
-    "@deepseek-ai/dsh-client-ui-primitives"
+    "@deepseek-ai/dsh-client-ui-primitives",
+    "@deepseek-ai/dsh-client-ui-primitives/client"
   ],
   "hostExternals": [
     "@deepseek-ai/*",

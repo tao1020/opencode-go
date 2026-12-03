@@ -179,7 +179,7 @@ export function installSettingsNavIcon(ctx: ClientContext, resolveLabel: () => s
     const dispose = ctx.slots.register({
       name: SETTINGS_SECTION_ICON_SLOT,
       id: SETTINGS_SECTION_ID,
-    }, (owner: { size?: number } = {}) => <GoRowIcon size={owner.size ?? 16} />)
+    }, (owner: { size: number }) => <GoRowIcon size={owner.size ?? 16} />)
     return typeof dispose === 'function' ? dispose : () => {}
   }), 'llm-opencode-go: settings nav icon seat')
   // A host that already declared the seat got its registration above; only the

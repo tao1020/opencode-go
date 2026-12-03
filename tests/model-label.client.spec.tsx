@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
+import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { apply } from '../src/client/index.ts'
 import { ModelLabel, type ModelLabelProps } from '../src/client/ModelLabel.tsx'
 import { createSharedModelCatalog } from '../src/client/model-catalog-store.ts'

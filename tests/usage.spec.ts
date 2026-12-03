@@ -38,6 +38,9 @@ describe("official quota RPC", () => {
     await ctx.plugin(GoUsageService, {
       baseURL: () => `http://127.0.0.1:${address.port}/v1`, resolveApiKey: async () => key,
     })
+    // The gateway resolves a direct invocation through this Cordis service; a
+    // protocol/cordis mismatch leaves the service inactive and surfaces here.
+    expect(ctx.get('opencodeGoUsage')).toBeDefined()
     const read = () => invokeRemote(ctx, { namespace: 'opencodeGoUsage', method: 'read', args: {} })
     const first = await read()
     expect(first).toEqual({ ...usage, source: expect.any(String) })
