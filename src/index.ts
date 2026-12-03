@@ -209,7 +209,7 @@ export function apply(ctx: Context, raw?: OpencodeGoConfig | LiveConfig): void {
     config: () => current(),
     resolveApiKey,
     accountGeneration: () => accountManager.capture(),
-    sessionAccount: (sessionId: string, config: OpencodeGoConfig) => accountManager.sessionAccount(sessionId, config),
+    sessionAccount: (sessionId: string, config: OpencodeGoConfig) => accountManager.captureSession(sessionId, config),
     bindSessionAccount: (sessionId: string, ref: string, config: OpencodeGoConfig) => accountManager.bindSessionAccount(sessionId, ref, config),
     accountQuota: () => quotaLedger.snapshot(),
     refreshAccountQuota: (refs: readonly string[]) => quotaLedger.refresh(refs),

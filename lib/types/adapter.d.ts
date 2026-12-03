@@ -152,6 +152,7 @@ export interface OpencodeGoAdapterOptions extends OpencodeGoRequestExecutorOptio
      */
     sessionAccount?: (sessionId: string, config: OpencodeGoConfig) => GoSessionAccount & {
         revision: number;
+        pending?: boolean;
     };
     /**
      * Bind a new conversation to the account its first request starts on, so

@@ -139,7 +139,7 @@ export class GoAccountManager {
   private latestSeq = -1
   private notice: GoAccountSwitch | undefined
   private sessionRevision = 0
-  private readonly sessions = new Map<string, GoSessionAccount & { revision: number; seq: number }>()
+  private readonly sessions = new Map<string, { ref?: string; notice?: GoAccountSwitch; revision: number; seq: number }>()
 
   constructor(
     private readonly config: () => OpencodeGoConfig,
@@ -323,7 +323,7 @@ export class GoAccountManager {
       this.notice = undefined
       const refs = new Set(accountsOf(config).map(account => account.apiKeyEnv))
       for (const [id, selection] of this.sessions) {
-        if (!refs.has(selection.ref)) this.sessions.delete(id)
+        if (selection.ref !== undefined && !refs.has(selection.ref)) this.sessions.delete(id)
         else if (selection.notice) delete selection.notice
       }
     }
@@ -340,7 +340,9 @@ export class GoAccountManager {
   bindSessionAccount(sessionId: string, ref: string, config = this.config()): (GoSessionAccount & { revision: number }) | undefined {
     this.capture()
     const existing = this.sessions.get(sessionId)
-    if (existing !== undefined) {
+    // An earlier binding (manual pick or settlement) always wins; a pending
+    // capture has no account yet, so balancing may still choose its start.
+    if (existing?.ref !== undefined) {
       return { ref: existing.ref, revision: existing.revision, ...(existing.notice ? { notice: existing.notice } : {}) }
     }
     if (!accountsOf(config).some(account => account.apiKeyEnv === ref)) return undefined
@@ -350,16 +352,29 @@ export class GoAccountManager {
 
   lastSwitch(): GoAccountSwitch | undefined { this.capture(); return this.notice }
 
-  sessionAccount(sessionId: string, config = this.config()): GoSessionAccount & { revision: number } {
+  sessionAccount(sessionId: string, config = this.config()): GoSessionAccount & { revision: number; pending?: boolean } {
     this.capture()
     const selected = this.sessions.get(sessionId)
-    const ref = selected && accountsOf(config).some(account => account.apiKeyEnv === selected.ref)
+    const ref = selected?.ref !== undefined && accountsOf(config).some(account => account.apiKeyEnv === selected.ref)
       ? selected.ref : accountRefOf(config)
     return {
       ref,
       revision: selected?.revision ?? 0,
+      // A capture without a settlement has a revision but no account yet, so
+      // balancing may still choose the start instead of inheriting the default.
+      ...(selected !== undefined && selected.ref === undefined ? { pending: true } : {}),
       ...(selected?.ref === ref && selected.notice ? { notice: selected.notice } : {}),
     }
+  }
+
+  /** Give a pending dispatch a revision without pinning the default
+   * account before settlement or creating state from UI reads. */
+  captureSession(sessionId: string, config = this.config()): { ref: string; revision: number; pending?: boolean } {
+    const selected = this.sessionAccount(sessionId, config)
+    if (selected.revision !== 0) return selected
+    const next = ++this.sessionRevision
+    this.sessions.set(sessionId, { revision: next, seq: -1 })
+    return { ref: selected.ref, revision: next, pending: true }
   }
 
   selectSession(sessionId: string, ref: string): GoSessionAccount {
@@ -373,8 +388,8 @@ export class GoAccountManager {
   }
 
   removeSession(sessionId: string): void {
+    // Remove only this session's revision. A reused ID gets a new revision.
     this.sessions.delete(sessionId)
-    this.settingsGeneration++
   }
 
   settle(event: GoAccountSettlement): void {
@@ -388,17 +403,17 @@ export class GoAccountManager {
       return
     }
     const session = this.sessions.get(event.sessionId)
-    const revision = session?.revision ?? 0
-    if (event.sessionRevision !== revision || event.seq < (session?.seq ?? -1)) return
+    if (!session || event.sessionRevision !== session.revision || event.seq < session.seq) return
+    const { revision } = session
     // A 429 borrows a backup for a moment; only a real failure moves the
     // conversation. Balancing allows that fallback on its own, without the
     // automatic-fallback switch.
     const promote = event.notice !== undefined && event.notice.reason !== 'rate-limit'
       && (event.config.autoSwitch || event.config.balanceAccounts === true)
-    const ref = promote ? event.ref : session?.ref ?? accountRefOf(event.config)
+    const ref = promote ? event.ref : session.ref ?? accountRefOf(event.config)
     this.sessions.set(event.sessionId, {
       ref,
-      revision: promote && ref !== session?.ref ? ++this.sessionRevision : revision,
+      revision: promote && ref !== session.ref ? ++this.sessionRevision : revision,
       seq: event.seq,
       ...(event.notice ? { notice: event.notice } : {}),
     })
