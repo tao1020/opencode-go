@@ -3,6 +3,19 @@
 本文件记录 dsh-opencode-go 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.8.1] - 2026-12-03
+
+### Changed
+
+- 合入上游 `6324595`（`fix(accounts): isolate fallback from other session removals`）：会话表只保存 revision 与可选账号，待定请求不再提前把默认账号钉到会话上；删除会话只移除该会话自己的 revision，会话 ID 复用会拿到新 revision，迟到的回退结果不会改写新会话；同时清理未使用的导入与样式。上游包版本仍为 `0.5.3`，本 fork 按补丁版本递增到 `0.8.1`。
+
+### Fixed
+
+- 适配上游的待定会话语义并保住本 fork 的轮询：宿主改为在派发前调用 `captureSession` 拿 revision，适配器需要识别“有 revision 但还没有账号”的待定状态，否则多账号轮询会认为会话已被固定而永不挑选起步账号。现在待定状态仍按额度排序选择起步账号，绑定后沿用该账号。
+- `bindSessionAccount` 允许把待定条目绑定到轮询选中的账号；已绑定或已结算的会话仍然优先，不会被轮询改写。
+- 配额轮询用例改走与生产一致的 `captureSession` 接线，覆盖“待定 + 轮询选号 + 绑定后保持”的完整路径。
+- 本地复核归档更新为 `dsh-opencode-go-0.8.1.tgz`，旧版 `0.8.0` 归档删除。
+
 ## [0.8.0] - 2026-12-02
 
 ### Added

@@ -31,7 +31,7 @@ import {
   type LlmModelInfo,
   type LlmResolvedModelInfo,
 } from '@deepseek-ai/dsh-llm'
-import type { AttachmentStore, ImageAttachmentRef, ImageRequestTarget } from '@deepseek-ai/dsh-attachment'
+import type { AttachmentStore, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { deadline, idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import type { Api, Model, Provider } from './sdk-types.ts'
 import {
@@ -531,7 +531,7 @@ export interface OpencodeGoAdapterOptions extends OpencodeGoRequestExecutorOptio
    * advances on every manual pick and every promoted failure. A new revision
    * outranks a rejection recorded before the choice.
    */
-  sessionAccount?: (sessionId: string, config: OpencodeGoConfig) => GoSessionAccount & { revision: number }
+  sessionAccount?: (sessionId: string, config: OpencodeGoConfig) => GoSessionAccount & { revision: number; pending?: boolean }
   /**
    * Bind a new conversation to the account its first request starts on, so
    * later turns reuse that account's prompt cache. An existing binding wins.
@@ -571,7 +571,7 @@ interface OpencodeGoCallSnapshot extends OpencodeGoModelSnapshot {
 interface OpencodeGoDispatchSnapshot extends OpencodeGoCallSnapshot {
   sessionId: string
   routeSessionId?: string
-  sessionAccount?: { ref: string; revision: number }
+  sessionAccount?: { ref: string; revision: number; pending?: boolean }
 }
 
 interface AccountCandidate {
@@ -950,6 +950,9 @@ export class OpencodeGoAdapter extends LlmAdapter {
     // instead of silently routing around a choice the user just made.
     const sessionId = snapshot.routeSessionId
     let sessionAccount = snapshot.sessionAccount
+    // A pending capture already carries a revision but no account: balancing
+    // may still choose its start account.
+    const pending = sessionAccount?.pending === true
     if (sessionAccount !== undefined && sessionId !== undefined
       && sessionAccount.revision > (this.sessionRevisions.get(sessionId) ?? 0)) {
       this.noteSessionRevision(sessionId, sessionAccount.revision)
@@ -964,7 +967,7 @@ export class OpencodeGoAdapter extends LlmAdapter {
     let preferred = sessionAccount?.ref ?? accountRefOf(snapshot.config)
     const pool = usable.length > 0 ? usable : refs
     let rotation: string[] | undefined
-    if (this.source !== 'free' && balanced && (sessionAccount === undefined || sessionAccount.revision === 0)) {
+    if (this.source !== 'free' && balanced && (sessionAccount === undefined || sessionAccount.revision === 0 || pending)) {
       rotation = this.quotaOrder(pool)
       const bound = sessionId === undefined ? undefined : this.options.bindSessionAccount?.(sessionId, rotation[0]!, snapshot.config)
       if (bound !== undefined) {
