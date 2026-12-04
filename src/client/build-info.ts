@@ -9,7 +9,7 @@
  */
 export const CLIENT_BUILD_INFO = {
   packageName: 'dsh-opencode-go',
-  version: '0.9.0',
+  version: '0.10.0',
   minHost: '0.2.3-alpha.3',
   build: 'esbuild + lightningcss',
 } as const
