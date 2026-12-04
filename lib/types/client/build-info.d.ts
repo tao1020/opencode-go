@@ -9,7 +9,7 @@
  */
 export declare const CLIENT_BUILD_INFO: {
     readonly packageName: "dsh-opencode-go";
-    readonly version: "0.9.0";
+    readonly version: "0.10.0";
     readonly minHost: "0.2.3-alpha.3";
     readonly build: "esbuild + lightningcss";
 };

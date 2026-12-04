@@ -1805,6 +1805,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
         'opencode-go/usage-unavailable': {
             readonly retryable: boolean;
             readonly retainPrevious: boolean;
+            readonly missingCredential?: true;
             readonly source?: string;
             readonly lastSwitch?: GoAccountSwitch;
         };

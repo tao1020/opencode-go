@@ -32,6 +32,7 @@ import {
 import { GoUsageService, GoAccountManager, GoAccountsService } from './accounts.ts'
 import { QuotaLedger } from './quota-plan.ts'
 import { GoAnalyticsService } from './analytics.ts'
+import { installDshGoConsole } from './dsh-go-quota.ts'
 import { resolveActiveGoPlan } from './model-badge.ts'
 import { accountsOf, accountRefOf, PROFILE_ENTRY_ID, SETTINGS_NAMESPACE, goRemote } from './contracts.ts'
 import { ProxyTransport } from './transport.ts'
@@ -180,6 +181,7 @@ export function apply(ctx: Context, raw?: OpencodeGoConfig | LiveConfig): void {
     lastSwitch: () => accountManager.lastSwitch(),
     onUsage: (ref: string, usage: import('./contracts.ts').GoUsage) => quotaLedger.record(ref, usage),
   })
+  installDshGoConsole(ctx, { current, accountManager })
   const logger = {
     fallback: ({ url, error }: { url: string; error: unknown; kept: number }): void => {
       ctx.logger.warn(`llm-opencode-go: could not refresh ${url}; using last-known model data (${String(error)})`)

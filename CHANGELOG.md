@@ -3,6 +3,24 @@
 本文件记录 dsh-opencode-go 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.10.0] - 2026-12-04
+
+### Added
+
+- 合入上游 0.5.4：DSH Go 原生端新增「Go 控制台」统一入口（三窗口额度、账号与 API Key、套餐/自动容灾、模型开关），输入框上方常驻额度条（账号 + `5h · 周 · 月`，60 秒轮询，切号后立即刷新），原生设置新增「额度在输入框常驻显示」开关；Web 设置页仍保留完整配置。
+- 包图标改为透明单色 PNG 平面标记（`assets/icon.png`），原生 `PluginAvatar` 可直接渲染。
+- 上游 `dshGo` 原生贡献声明（`composer.actions` / `composer.strip` / `panels`）。
+
+### Fixed
+
+- 「用量历史」弹窗顶部 4 个 KPI 被省略号截断：弹窗按自身宽度折成 2×2、统一 28px 数字，宽视口仍四列。
+- 原生控制台打开期间额度不自动更新、首次切号后需手动刷新的问题。
+
+### Kept from this fork
+
+- `balanceAccounts` 多账号轮询、按额度排序与区域 rejection、1h QUOTA/REGION 冷却、`privacy-guard` 本地隐私传输、quota ledger、`bindSessionAccount`/`revision` 语义。
+- DSH 0.2.3-alpha.3 / Cordis 4.2.0-alpha.2 / Schemastery 3.20.0-alpha.2 基线。
+
 ## [0.9.0] - 2026-12-03
 
 ### Changed
@@ -146,7 +164,19 @@
 - 合入上游 0.4.0：四页签设置页（概览 / 模型 / 外观 / 高级）、`appearanceTheme` 主题（Native / Classic）、Free 通道显式 opt-in、`check:pack`、`check:install:pnpm` 与 `check:hygiene` 检查，以及 P1/P2 批次加固。
 - 保留本 fork 的本地隐私保护：Go `deepseek-v4.1-flash` 文本秘密遮罩（privacy-guard），默认关闭，发送前替换识别出的秘密，响应和工具参数在本地还原。
 
-## [upstream 0.5.1] - 2026-11-26
+## [upstream 0.5.4] - 2026-12-01
+
+### Added
+
+- DSH Go 原生端新增「Go 控制台」统一入口：一个原生页面内查看默认/会话账号的三窗口额度、管理账号与 API Key、切换套餐/自动容灾、开关模型；原生设置页隐藏 Web 专属与已由控制台接管的字段，DSH Go 的完整网页版仍保留全部设置与外观功能。输入 API Key 的输入框为明文，提交后立即清空、不回显、不写日志（#130）。
+- DSH Go 输入框上方新增常驻额度条（账号名 + `5h xx% · 周 xx% · 月 xx%`，100% 等长数值时自动收紧分隔符适配 24 字），点按打开同一个控制台；图标回退到插件自己的包图标。原生设置新增「额度在输入框常驻显示」开关（默认开启）。「Go 控制台」胶囊保留。
+
+### Fixed
+
+- DSH Go 原生控制台打开期间额度不会自动更新、首次切换账号后必须手动点「刷新额度」的问题：控制台与额度条共用 60 秒轮询，切号/删除/添加账号后立即读取新账号。
+- DSH Go 额度条图标只显示首字母 `o` 的问题：包图标改为 **透明单色 PNG 平面标记**，App 的 `PluginAvatar` 可直接渲染 `data:image/png`，不再忽略 `data:image/svg+xml`，也不再使用深色底贴片。
+- 修复「用量历史」弹窗顶部 4 个 KPI 数值被省略号截断的问题（#132）：宿主在任何视口下都把该弹窗限制在 380px 宽，四列布局每列只剩约 35px；弹窗现在按自身宽度（容器查询）折成 2×2 两行、统一 28px 数字，宽页面变体仍保持四列。
+
 ## [upstream 0.5.3] - 2026-11-29
 
 ### Fixed
