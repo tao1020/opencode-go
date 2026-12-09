@@ -969,8 +969,8 @@ describe('quota-aware rotation', () => {
   const request = (sessionId: string) => ({ provider: 'dsh-opencode-go', model, sessionId: sessionId as never,
     messages: [createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'plugin', plugin: 'test' } })] })
   const reading = (usedPercent: number) => quotaReading({ rolling: { status: 'ok' as const, percent: 0,
-    resetsAt: new Date(Date.now() + 60 * 60_000).toISOString() },
-  weekly: { status: 'ok' as const, percent: 0, resetsAt: new Date(Date.now() + 86_400_000).toISOString() },
+    resetsAt: new Date(Date.now() + 365 * 86_400_000).toISOString() },
+  weekly: { status: 'ok' as const, percent: 0, resetsAt: new Date(Date.now() + 365 * 86_400_000).toISOString() },
   monthly: { status: 'ok' as const, percent: usedPercent, resetsAt: new Date(Date.now() + 20 * 86_400_000).toISOString() } },
   Date.now())
 

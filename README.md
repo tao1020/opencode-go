@@ -48,19 +48,19 @@ Flash 的兼容规则只适用于 DeepSeek Chat Completions 协议；目录显�
 
 ### 1. 安装插件
 
-> 💡 **版本提示**：当前仓库最新版本为 **`0.10.0`**（在上游 0.5.4（Go 控制台、常驻额度条、分析页 KPI 修复）之上，保留本地多账号轮询、区域冷却与隐私保护）。若 npm 源尚未同步最新版，建议优先使用下方 **方式 A** 安装仓库根目录附带的 [`dsh-opencode-go-0.10.0.tgz`](dsh-opencode-go-0.10.0.tgz)。
+> 💡 **版本提示**：当前仓库最新版本为 **`0.11.0`**（在上游 0.5.4（Go 控制台、常驻额度条、分析页 KPI 修复）之上，保留本地多账号轮询、区域冷却与隐私保护）。若 npm 源尚未同步最新版，建议优先使用下方 **方式 A** 安装仓库根目录附带的 [`dsh-opencode-go-0.11.0.tgz`](dsh-opencode-go-0.11.0.tgz)。
 
 #### 方式 A：通过 `.tgz` 离线包安装（获取最新版本 / DS Bot 与桌面端推荐）
 
-1. **下载安装包**：下载仓库根目录的 [`dsh-opencode-go-0.10.0.tgz`](dsh-opencode-go-0.10.0.tgz)（[Raw 直链](https://github.com/Duskriver/dsh-opencode-go/raw/main/dsh-opencode-go-0.10.0.tgz)）至无空格本地路径（如 `~/Downloads/dsh-opencode-go-0.10.0.tgz`）。若已 `git clone` 仓库，根目录已自带该文件。
+1. **下载安装包**：下载仓库根目录的 [`dsh-opencode-go-0.11.0.tgz`](dsh-opencode-go-0.11.0.tgz)（[Raw 直链](https://github.com/Duskriver/dsh-opencode-go/raw/main/dsh-opencode-go-0.11.0.tgz)）至无空格本地路径（如 `~/Downloads/dsh-opencode-go-0.11.0.tgz`）。若已 `git clone` 仓库，根目录已自带该文件。
 2. **图形界面安装**：打开 DSH（Web / Desktop）或 **DS Bot** → **插件 → 添加插件**（若已装旧版建议先移除，已保存的 API Key 与配置会保留），填入本地 `.tgz` 完整绝对路径，点击 **安装** → **立即启用**，随后**彻底重启客户端或 `dsh web`**。
 3. **命令行安装**：
    ```sh
    # Web profile（请替换为实际的本地 .tgz 路径）
-   dsh plugin --profile web add ./dsh-opencode-go-0.10.0.tgz
+   dsh plugin --profile web add ./dsh-opencode-go-0.11.0.tgz
 
    # Headless profile
-   dsh plugin --profile headless add ./dsh-opencode-go-0.10.0.tgz
+   dsh plugin --profile headless add ./dsh-opencode-go-0.11.0.tgz
    ```
    *更多离线升级与 `ERR_PNPM_MISSING_TARBALL_INTEGRITY` 排查细节见[高级使用指南](docs/advanced.md#手动安装与离线升级tgz)。*
 
@@ -73,7 +73,7 @@ Flash 的兼容规则只适用于 DeepSeek Chat Completions 协议；目录显�
 
 ### 2. 首次配置
 
-1. 重启后打开 **设置 → OpenCode Go**，确认版本为 `0.10.0`。
+1. 重启后打开 **设置 → OpenCode Go**，确认版本为 `0.11.0`。
 2. 在 **账号** 中点击 **添加账号**，填写名称与 OpenCode Go API Key，并按实际订阅选择**套餐档位**（用于界面换算模型调用次数）。
 3. *（可选）* 在 **概览** 中打开 **侧边栏入口**，即可在 DSH 左侧栏通过手绘 `go` 图标直达完整 7 子页控制台。
 4. 在任意对话的模型选择器中选用 **DSH OpenCode Go** 下的模型，输入区下方即可看到实时用量胶囊。
@@ -120,7 +120,7 @@ Flash 的兼容规则只适用于 DeepSeek Chat Completions 协议；目录显�
 | **高级设置** | Go / Free 网关地址、HTTP(S)/SOCKS5 代理、目录刷新与三类超时控制、单次请求图片预算（整页唯一需要「保存/放弃」的分区） |
 | **关于** | 版本号、包名、最低宿主版本、侧边栏槽位状态、实时诊断状态（服务/Free/历史/账号数/最近刷新）与文档外链 |
 
-- **多账号轮询**：开启“多账号轮询”后，同一会话固定使用一个账号，连续几轮对话可以复用这个账号的缓存；只有新会话才轮到列表中的下一个账号，几份订阅的额度因此同时消耗，不必等一个账号用完再换下一个；新会话会先挑剩余额度更多的账号；7 天内就要刷新、且余额还超过 15% 的额度优先用掉（3 天内剩余 10% 也算），差距不到 30 个百分点时仍按原来的顺序轮换。它只改变请求使用哪个账号，不会打乱你的拖拽顺序，也不会改写当前主账号；打开轮询后，某个账号额度耗尽、触发限流、Key 失效或所属区域不支持该模型时，当前请求会自动换到其他账号继续。账号不足两个时保持原顺序。手动「设为当前」或更换某个账号的 Key 会立即解除这个账号的冷却，并让正在进行的会话下一轮就能用它，不必等冷却结束。
+- **多账号轮询**：开启“多账号轮询”后，同一会话固定使用一个账号，连续几轮对话可以复用这个账号的缓存；只有新会话才轮到列表中的下一个账号，几份订阅的额度因此同时消耗。新会话按「燃烧速率」选号：对每个账号取 5 小时 / 每周 / 每月三个窗口中「剩余额度 ÷ 距重置时间」的最大值，速率最高的账号先消耗，让每份额度都朝着自己的重置点匀速用完，不会出现某个账号提前打空、另一个迟迟用不掉；只有领先轮换本来会选的账号 1.15 倍以上才改顺序，避免频繁跳动、破坏缓存；任一窗口剩余不足 5% 的账号排到最后。它只改变请求使用哪个账号，不会打乱你的拖拽顺序，也不会改写当前主账号；打开轮询后，某个账号额度耗尽、触发限流、Key 失效或所属区域不支持该模型时，当前请求会自动换到其他账号继续。账号不足两个时保持原顺序。手动「设为当前」或更换某个账号的 Key 会立即解除这个账号的冷却，并让正在进行的会话下一轮就能用它，不必等冷却结束。
 
 - **优雅兼容旧宿主**：未开启入口或宿主未声明 `sidebar.panellist` 槽位时，不注册侧边栏条目；设置页保留完整能力，输入栏胶囊点击「用量历史」时自动回退至内置用量历史弹窗。开启后关闭开关会先安全退出页面再注销槽位。
 
@@ -262,7 +262,7 @@ OpenCode Go 网关支持基于会话粘性的 Prompt Cache 复用。插件会将
 <details>
 <summary><strong>Q: 为什么按包名安装后版本仍是旧版（如 0.4.0），或在 DS Bot 中设置面板高度塌陷？</strong></summary>
 
-若 npm 仓库暂未同步最新源码，直接按包名 `dsh-opencode-go` 安装可能拿到旧版。请使用上文 **方式 A** 下载仓库根目录的 [`dsh-opencode-go-0.10.0.tgz`](dsh-opencode-go-0.10.0.tgz)，在插件列表移除旧版（不会清空已保存 Key 与设置）后通过本地 `.tgz` 路径重新安装启用，并**彻底退出重启客户端 / `dsh web`**。详见[手动安装与离线升级说明](docs/advanced.md#手动安装与离线升级tgz)。
+若 npm 仓库暂未同步最新源码，直接按包名 `dsh-opencode-go` 安装可能拿到旧版。请使用上文 **方式 A** 下载仓库根目录的 [`dsh-opencode-go-0.11.0.tgz`](dsh-opencode-go-0.11.0.tgz)，在插件列表移除旧版（不会清空已保存 Key 与设置）后通过本地 `.tgz` 路径重新安装启用，并**彻底退出重启客户端 / `dsh web`**。详见[手动安装与离线升级说明](docs/advanced.md#手动安装与离线升级tgz)。
 </details>
 
 <details>
@@ -314,11 +314,11 @@ Free 通道默认关闭，需在 **概览 → 启用免费通道** 显式开启�
 
 ### 通过 `.tgz` 离线升级（npm 未同步新版时推荐）
 
-下载最新 [`dsh-opencode-go-0.10.0.tgz`](dsh-opencode-go-0.10.0.tgz) 到本地，先移除旧包再安装本地路径（保留已存 Key 与配置）：
+下载最新 [`dsh-opencode-go-0.11.0.tgz`](dsh-opencode-go-0.11.0.tgz) 到本地，先移除旧包再安装本地路径（保留已存 Key 与配置）：
 
 ```sh
 dsh plugin --profile web remove dsh-opencode-go
-dsh plugin --profile web add /path/to/dsh-opencode-go-0.10.0.tgz
+dsh plugin --profile web add /path/to/dsh-opencode-go-0.11.0.tgz
 ```
 
 *图形界面用户可在 **插件** 页移除旧版后通过本地 `.tgz` 路径安装启用，操作完毕请彻底重启客户端或 `dsh web`。*
