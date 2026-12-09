@@ -4,6 +4,7 @@ import {
   QUOTA_REFRESH_MS,
   QuotaLedger,
   planAccountOrder,
+  quotaBurnRate,
   quotaReading,
   type QuotaReading,
 } from '../src/quota-plan.ts'
@@ -12,25 +13,43 @@ import type { GoUsage } from '../src/contracts.ts'
 const NOW = Date.parse('2026-11-26T12:00:00.000Z')
 const DAY = 24 * 60 * 60_000
 
+const windowOf = (percent: number, resetsInMs: number, now = NOW) => ({ status: 'ok' as const, percent,
+  resetsAt: new Date(now + resetsInMs).toISOString() })
+
+/** Windows far from their refill contribute almost nothing; the month drives these tests. */
 const usageOf = (monthlyPercent: number, resetsInMs: number, now = NOW): GoUsage => ({
-  rolling: { status: 'ok', percent: 0, resetsAt: new Date(now + 60 * 60_000).toISOString() },
-  weekly: { status: 'ok', percent: 0, resetsAt: new Date(now + 3 * DAY).toISOString() },
-  monthly: { status: 'ok', percent: monthlyPercent, resetsAt: new Date(now + resetsInMs).toISOString() },
+  rolling: windowOf(0, 365 * DAY, now),
+  weekly: windowOf(0, 365 * DAY, now),
+  monthly: windowOf(monthlyPercent, resetsInMs, now),
 })
 
 const readingOf = (monthlyPercent: number, resetsInMs: number, at = NOW): QuotaReading =>
   quotaReading(usageOf(monthlyPercent, resetsInMs, at), at)
 
 describe('quota reading', () => {
-  it('turns the used percentage into the remaining share and keeps the refill time', () => {
-    expect(readingOf(80, 10 * DAY)).toEqual({ remaining: 0.2, resetsAt: NOW + 10 * DAY, at: NOW })
+  it('keeps every window with its remaining share and refill time', () => {
+    const reading = readingOf(80, 10 * DAY)
+    expect(reading.at).toBe(NOW)
+    expect(reading.windows).toHaveLength(3)
+    expect(reading.windows[0]).toEqual({ remaining: 0.2, resetsAt: NOW + 10 * DAY })
   })
 
   it('treats a rate-limited or fully spent month as empty', () => {
     const limited: GoUsage = { ...usageOf(10, 10 * DAY), monthly: { status: 'rate-limited', percent: 10,
       resetsAt: new Date(NOW + DAY).toISOString() } }
-    expect(quotaReading(limited, NOW).remaining).toBe(0)
-    expect(readingOf(100, DAY).remaining).toBe(0)
+    expect(quotaReading(limited, NOW).windows[0]?.remaining).toBe(0)
+    expect(readingOf(100, DAY).windows[0]?.remaining).toBe(0)
+  })
+
+  it('drops a window that already refilled instead of trusting its stale percentage', () => {
+    const usage: GoUsage = { ...usageOf(80, 10 * DAY), rolling: windowOf(99, -60_000) }
+    expect(quotaReading(usage, NOW).windows).toHaveLength(2)
+  })
+
+  it('reports the fastest burn any window demands', () => {
+    // The month needs 20% over 20 days; the rolling window needs 100% over 5 hours.
+    const usage: GoUsage = { ...usageOf(80, 20 * DAY), rolling: windowOf(0, 5 * 60 * 60_000) }
+    expect(quotaBurnRate(quotaReading(usage, NOW), NOW)).toBeCloseTo(1 / (5 * 60 * 60_000))
   })
 })
 
@@ -49,36 +68,28 @@ describe('quota-aware rotation', () => {
     expect(plan(['A', 'B'], stale)).toEqual(['A', 'B'])
   })
 
-  it('starts on the account that still holds more of its month', () => {
+  it('starts on the account whose allowance must be spent fastest', () => {
     const quota = new Map<string, QuotaReading>([['A', readingOf(80, 20 * DAY)], ['B', readingOf(40, 20 * DAY)]])
     expect(plan(['A', 'B'], quota)).toEqual(['B', 'A'])
   })
 
   it('leaves nearly equal accounts to the rotation', () => {
-    const quota = new Map<string, QuotaReading>([['A', readingOf(40, 20 * DAY)], ['B', readingOf(50, 20 * DAY)]])
+    // B burns 0.6/20d against A's 0.55/20d — a 9% lead, below the margin.
+    const quota = new Map<string, QuotaReading>([['A', readingOf(40, 20 * DAY)], ['B', readingOf(45, 20 * DAY)]])
     expect(plan(['A', 'B'], quota)).toEqual(['A', 'B'])
   })
 
   it('spends allowance that refills soon before allowance that lasts', () => {
-    const quota = new Map<string, QuotaReading>([['A', readingOf(80, 2 * DAY)], ['B', readingOf(40, 25 * DAY)]])
-    expect(plan(['A', 'B'], quota)).toEqual(['A', 'B'])
+    // A holds 80% with two days left; B holds 40% spread over 25 days.
+    const quota = new Map<string, QuotaReading>([['A', readingOf(20, 2 * DAY)], ['B', readingOf(60, 25 * DAY)]])
     expect(plan(['B', 'A'], quota)).toEqual(['A', 'B'])
   })
 
-  it('promotes a healthy remainder when its refill is within a week', () => {
-    const quota = new Map<string, QuotaReading>([['A', readingOf(80, 6 * DAY)], ['B', readingOf(40, 25 * DAY)]])
-    expect(plan(['A', 'B'], quota)).toEqual(['A', 'B'])
-  })
-
-  it('waits for the three-day window before spending a small remainder', () => {
-    const quota = new Map<string, QuotaReading>([['A', readingOf(90, 5 * DAY)], ['B', readingOf(80, 25 * DAY)]])
-    expect(plan(['A', 'B'], quota)).toEqual(['A', 'B'])
-  })
-
-  it('still spends a small remainder once its refill is within three days', () => {
-    const quota = new Map<string, QuotaReading>([['A', readingOf(90, 2 * DAY)], ['B', readingOf(80, 25 * DAY)]])
-    // The rotation picks B and B leads by only 10 points, so without the
-    // three-day rule the start would stay on B.
+  it('spreads the load across windows instead of draining one account', () => {
+    // A's week refills in two days with all of it left; B's week has ten days.
+    const a = { ...usageOf(50, 20 * DAY), weekly: windowOf(0, 2 * DAY) }
+    const b = { ...usageOf(50, 20 * DAY), weekly: windowOf(0, 10 * DAY) }
+    const quota = new Map<string, QuotaReading>([['A', quotaReading(a, NOW)], ['B', quotaReading(b, NOW)]])
     expect(plan(['B', 'A'], quota)).toEqual(['A', 'B'])
   })
 
@@ -93,7 +104,7 @@ describe('quota-aware rotation', () => {
     expect(plan(['A', 'B'], quota)).toEqual(['A', 'B'])
   })
 
-  it('keeps the rotation when it already starts on the fullest account', () => {
+  it('keeps the rotation when it already starts on the fastest account', () => {
     const quota = new Map<string, QuotaReading>([['A', readingOf(20, 20 * DAY)], ['B', readingOf(90, 20 * DAY)]])
     expect(plan(['A', 'B'], quota)).toEqual(['A', 'B'])
   })
@@ -111,13 +122,13 @@ describe('quota ledger', () => {
     const read = vi.fn(async (ref: string) => usageOf(ref === 'A' ? 20 : 60, 20 * DAY, now))
     const ledger = new QuotaLedger(read, () => now)
     ledger.record('A', usageOf(80, 20 * DAY, now))
-    expect(ledger.snapshot().get('A')?.remaining).toBeCloseTo(0.2)
+    expect(ledger.snapshot().get('A')?.windows[0]?.remaining).toBeCloseTo(0.2)
     ledger.refresh(['A', 'B'])
     // A is fresh, so only B is fetched; routing never waits for the result.
     expect(read).toHaveBeenCalledTimes(1)
     expect(read).toHaveBeenCalledWith('B')
     await settle()
-    expect(ledger.snapshot().get('B')?.remaining).toBeCloseTo(0.4)
+    expect(ledger.snapshot().get('B')?.windows[0]?.remaining).toBeCloseTo(0.4)
     now += QUOTA_REFRESH_MS
     ledger.refresh(['A', 'B'])
     // Both readings aged past the refresh interval, so both are read again.

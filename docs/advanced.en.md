@@ -4,12 +4,12 @@
 
 ## Manual installation and offline updates (.tgz)
 
-Each repository release synchronously tracks **one** prebuilt tarball at the repository root (currently `dsh-opencode-go-0.10.0.tgz`), containing the compiled `lib/` artifacts, manifest, `cordis.patch.yml`, and license notices. No local `git` binary or build step is required. Use this method whenever the npm registry lags behind the repository (for example, npm lagging behind this repository), in DS Bot / Desktop hosts, or in offline environments.
+Each repository release synchronously tracks **one** prebuilt tarball at the repository root (currently `dsh-opencode-go-0.11.0.tgz`), containing the compiled `lib/` artifacts, manifest, `cordis.patch.yml`, and license notices. No local `git` binary or build step is required. Use this method whenever the npm registry lags behind the repository (for example, npm lagging behind this repository), in DS Bot / Desktop hosts, or in offline environments.
 
 ### 1. Download locally and choose a clean path
 
-- Open [`dsh-opencode-go-0.10.0.tgz`](../dsh-opencode-go-0.10.0.tgz) at the repository root on GitHub and click **Download raw file** (or fetch the [raw URL](https://github.com/Duskriver/dsh-opencode-go/raw/main/dsh-opencode-go-0.10.0.tgz)).
-- Save it in a path without spaces or special characters (e.g. `C:\Users\<user>\Downloads\dsh-opencode-go-0.10.0.tgz` on Windows, or `~/Downloads/dsh-opencode-go-0.10.0.tgz` on macOS/Linux).
+- Open [`dsh-opencode-go-0.11.0.tgz`](../dsh-opencode-go-0.11.0.tgz) at the repository root on GitHub and click **Download raw file** (or fetch the [raw URL](https://github.com/Duskriver/dsh-opencode-go/raw/main/dsh-opencode-go-0.11.0.tgz)).
+- Save it in a path without spaces or special characters (e.g. `C:\Users\<user>\Downloads\dsh-opencode-go-0.11.0.tgz` on Windows, or `~/Downloads/dsh-opencode-go-0.11.0.tgz` on macOS/Linux).
 
 ### 2. Install or upgrade via UI (DSH Web / DSH Desktop / DS Bot)
 
@@ -18,7 +18,7 @@ Each repository release synchronously tracks **one** prebuilt tarball at the rep
 3. Enter the **full local filesystem path** to the downloaded `.tgz` file (if the path contains spaces, move the file to a space-free folder or prefix it as a `file:` URL).
 4. Click **Install**, then click **Enable now**.
 5. **Restart the host completely**: quit DS Bot / DSH Desktop (including tray/background processes) and reopen it, or restart `dsh web` and hard-refresh the browser tab.
-6. Verify the installed version (`0.10.0`) in **Settings → OpenCode Go** (or the console **About** tab when the sidebar entry is enabled).
+6. Verify the installed version (`0.11.0`) in **Settings → OpenCode Go** (or the console **About** tab when the sidebar entry is enabled).
 
 ### 3. Install or upgrade via CLI (per-profile)
 
@@ -26,15 +26,15 @@ Web and Headless keep independent DSH profiles and must be updated separately:
 
 ```sh
 # Install into the web profile using the local .tgz path
-dsh plugin --profile web add /path/to/dsh-opencode-go-0.10.0.tgz
+dsh plugin --profile web add /path/to/dsh-opencode-go-0.11.0.tgz
 
 # Upgrade cleanly from an older npm or URL install (preserves keys/settings)
 dsh plugin --profile web remove dsh-opencode-go
-dsh plugin --profile web add /path/to/dsh-opencode-go-0.10.0.tgz
+dsh plugin --profile web add /path/to/dsh-opencode-go-0.11.0.tgz
 
 # Same for the headless profile
 dsh plugin --profile headless remove dsh-opencode-go
-dsh plugin --profile headless add /path/to/dsh-opencode-go-0.10.0.tgz
+dsh plugin --profile headless add /path/to/dsh-opencode-go-0.11.0.tgz
 ```
 
 > **Why prefer a local `.tgz` path over a remote `.tgz` URL?**
@@ -43,7 +43,7 @@ dsh plugin --profile headless add /path/to/dsh-opencode-go-0.10.0.tgz
 ### 4. Troubleshooting installation issues
 
 - **`ERR_PNPM_MISSING_TARBALL_INTEGRITY`**: stop using the remote tarball URL; run `dsh plugin --profile <profile> remove dsh-opencode-go` and reinstall from the downloaded local `.tgz` file path.
-- **UI or layout fixes do not appear after upgrading (e.g. DS Bot still shows a collapsed settings panel)**: verify all DS Bot / DSH background processes were quit and restarted, and inspect `node_modules/dsh-opencode-go/package.json` inside the active profile to confirm `version` is `0.10.0`.
+- **UI or layout fixes do not appear after upgrading (e.g. DS Bot still shows a collapsed settings panel)**: verify all DS Bot / DSH background processes were quit and restarted, and inspect `node_modules/dsh-opencode-go/package.json` inside the active profile to confirm `version` is `0.11.0`.
 - **`MISSING_BUN_RUNTIME` in the Free channel**: ensure installation did not pass `--omit=optional`. The plugin declares `@oven/bun-*` optional platform packages directly without install scripts, so no build-script approval is required. The Go channel is unaffected.
 - **Installing runtime dependencies behind a proxy**: installing a `.tgz` still resolves external runtime dependencies (`openai`, `@anthropic-ai/sdk`, `undici`, and optional `@oven/bun-*` binaries) from your configured npm registry/mirror; configure proxy or registry settings for pnpm/npm if direct access is restricted.
 
@@ -55,7 +55,7 @@ Install the plugin (use the local `.tgz` path if npm is behind the repository):
 
 ```sh
 # Install from the local .tgz (recommended for the latest repository build)
-dsh plugin --profile headless add /path/to/dsh-opencode-go-0.10.0.tgz
+dsh plugin --profile headless add /path/to/dsh-opencode-go-0.11.0.tgz
 
 # Or install from npm when synced
 dsh plugin --profile headless add dsh-opencode-go
@@ -151,7 +151,7 @@ The following patch configures shared accounts and per-model settings:
 
 Keep the options you need and supply the corresponding keys through DSH credentials or environment variables. The first entry in `accounts` is the default for new conversations, and the whole list defines fallback priority. The legacy `apiKeyEnv` reference should match the first entry. Existing configurations keep their effective first account. Manual capsule choices and automatic fallback update the conversation's main account in Host memory. The Accounts page controls the saved priority.
 
-`balanceAccounts` pins a conversation to one account, so its later turns reuse that account's prompt cache; only a new conversation takes the next entry in the list, which still spends several subscriptions at the same time. A new conversation also weighs each account's remaining monthly allowance: allowance that refills within a week with more than 15% left (or within three days with at least 10% left) is spent first, otherwise the fullest account leads, but the rotation only changes when that account leads the one the rotation picked by 30 percentage points, so conversations do not bounce between near-equal accounts. Missing, stale (older than 15 minutes) or partial readings fall back to plain rotation. It only changes which account serves a request; the saved order and the current account are never rewritten, and a single account keeps its order. When the pinned account really fails and the request moves on, the conversation follows the new account instead of flipping back on the next turn. Balancing is independent of `autoSwitch`: while balancing is on, a quota limit, rate limit, rejected key or region restriction continues the request on another account without rewriting the saved order or the current account; with both off nothing is retried on another account. Picking an account in the composer's pill switches the current conversation to it immediately and clears that account's earlier rejection, so it no longer waits out the cooldown; re-keying an account clears its rejection too. "Set as current" in Settings only moves the account to the front (the default for new conversations) and leaves existing conversations on their own account. The Free route does not use it.
+`balanceAccounts` pins a conversation to one account, so its later turns reuse that account's prompt cache; only a new conversation takes the next entry in the list, which still spends several subscriptions at the same time. A new conversation picks by burn rate: for each account it takes the largest "remaining allowance ÷ time until refill" across the 5-hour, weekly and monthly windows and spends the account with the highest rate first, so every allowance drains just in time for its own reset instead of one account running dry while another stays untouched; the rotation only changes when that account burns at least 1.15× faster than the one the rotation picked, so conversations do not bounce between near-equal accounts, and an account below 5% in any window sinks to the end. Missing, stale (older than 15 minutes) or partial readings fall back to plain rotation. It only changes which account serves a request; the saved order and the current account are never rewritten, and a single account keeps its order. When the pinned account really fails and the request moves on, the conversation follows the new account instead of flipping back on the next turn. Balancing is independent of `autoSwitch`: while balancing is on, a quota limit, rate limit, rejected key or region restriction continues the request on another account without rewriting the saved order or the current account; with both off nothing is retried on another account. Picking an account in the composer's pill switches the current conversation to it immediately and clears that account's earlier rejection, so it no longer waits out the cooldown; re-keying an account clears its rejection too. "Set as current" in Settings only moves the account to the front (the default for new conversations) and leaves existing conversations on their own account. The Free route does not use it.
 
 | Option | Purpose |
 | --- | --- |
