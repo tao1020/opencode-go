@@ -7,13 +7,21 @@ export { validReleaseDate, type PriceMultiplier }
 /** Public DSH route and the private SDK transport have separate identities. */
 export const PROVIDER_ID = 'dsh-opencode-go'
 
-export const DISPLAY_NAME = 'Default'
+export const DISPLAY_NAME = 'DSH OpenCode Go'
 
 export const FREE_PROVIDER_ID = 'dsh-opencode-free'
 
 export const FREE_DISPLAY_NAME = 'DSH OpenCode Free'
 
 export type ModelSource = 'go' | 'free'
+
+/** Printable ASCII excluding space: the characters HTTP headers carry verbatim. */
+export const LEGAL_API_KEY = /^[\x21-\x7E]+$/
+
+/** Trim and validate a credential for storage, request headers and pool health. */
+export function isLegalApiKey(raw: string): boolean {
+  return LEGAL_API_KEY.test(raw.trim())
+}
 
 /** Go keeps its legacy keys; Free owns a separate settings namespace. */
 export function modelSettingsKey(model: { id: string; source?: ModelSource }): string {
@@ -71,6 +79,13 @@ export const DEFAULT_USAGE_PILL_BORDER = true
 /** Default visibility of per-model quota multipliers in the conversation model selector. */
 export const DEFAULT_SHOW_MODEL_MULTIPLIER = true
 
+/**
+ * Draw the sidebar quota board by default so a fresh install can guide the
+ * reader to account setup. A profile that explicitly stored `false` keeps the
+ * board hidden.
+ */
+export const DEFAULT_SHOW_SIDEBAR_QUOTA = true
+
 /** Accepted in profiles saved before 0.4.5 and mapped to `badge` without a border. */
 export const LEGACY_USAGE_PILL_STYLE = 'plain' as const
 
@@ -118,6 +133,7 @@ export type GoAccount = {
   apiKeyEnv: string
   /** Optional display-only subscription tier used to convert quota percentages into call/token estimates. */
   plan?: GoPlan
+  participateInSubagentPool?: boolean
 }
 
 /** Resolve one account's display-only Go tier, falling back to the profile default. */
@@ -148,6 +164,8 @@ export interface AccountSettings {
   autoSwitch?: boolean
   /** Start each request on the next saved account, spending every subscription at once. */
   balanceAccounts?: boolean
+  autoAssignSubagents?: boolean
+  excludeDefaultFromSubagentPool?: boolean
   goPlan?: GoPlan
 }
 
@@ -191,6 +209,7 @@ export function assertAccounts(accounts: readonly GoAccount[] | null | undefined
       || typeof account.name !== 'string' || (!account.name.trim() && account.id !== `legacy:${account.apiKeyEnv}`) || account.name.length > 80
       || typeof account.apiKeyEnv !== 'string' || !ACCOUNT_REF_PATTERN.test(account.apiKeyEnv)
       || (account.plan !== undefined && !GO_PLANS.includes(account.plan))
+      || (account.participateInSubagentPool !== undefined && typeof account.participateInSubagentPool !== 'boolean')
       || ids.has(account.id) || refs.has(account.apiKeyEnv)) throw new Error('Invalid or duplicate OpenCode Go account')
     ids.add(account.id)
     refs.add(account.apiKeyEnv)
@@ -389,6 +408,8 @@ export interface OpencodeGoConfig {
   autoSwitch?: boolean
   /** Start each request on the next saved account; the saved order stays unchanged. */
   balanceAccounts?: boolean
+  autoAssignSubagents?: boolean
+  excludeDefaultFromSubagentPool?: boolean
   /** Discovery/usage base; the official Go gateway selects inference endpoints by protocol. */
   baseURL: string
   /** Platform discovery base; only explicitly free chat models are served. */
@@ -876,6 +897,9 @@ export type AccountCommand =
   | { kind: 'move'; ref: string; toIndex: number }
   | { kind: 'auto-switch'; value: boolean }
   | { kind: 'balance'; value: boolean }
+  | { kind: 'set-auto-assign-subagents'; value: boolean }
+  | { kind: 'set-exclude-default-from-subagent-pool'; value: boolean }
+  | { kind: 'set-subagent-pool-participation'; ref: string; value: boolean }
   | { kind: 'set-plan'; ref: string; plan: GoPlan }
 
 export function parseAccountCommand(value: unknown): AccountCommand {
@@ -884,7 +908,11 @@ export function parseAccountCommand(value: unknown): AccountCommand {
   const fields: Record<string, string[]> = {
     add: ['kind', 'id', 'name', 'key'], remove: ['kind', 'ref'], select: ['kind', 'ref'],
     rename: ['kind', 'ref', 'name'], 'replace-key': ['kind', 'ref', 'key'],
-    move: ['kind', 'ref', 'toIndex'], 'auto-switch': ['kind', 'value'], balance: ['kind', 'value'],
+    move: ['kind', 'ref', 'toIndex'], 'auto-switch': ['kind', 'value'],
+    balance: ['kind', 'value'],
+    'set-auto-assign-subagents': ['kind', 'value'],
+    'set-exclude-default-from-subagent-pool': ['kind', 'value'],
+    'set-subagent-pool-participation': ['kind', 'ref', 'value'],
     'set-plan': ['kind', 'ref', 'plan'],
   }
   const optionalFields: Partial<Record<string, string[]>> = {
@@ -901,6 +929,8 @@ export function parseAccountCommand(value: unknown): AccountCommand {
   if (row.kind === 'move' && (!Number.isInteger(row.toIndex) || (row.toIndex as number) < 0)) throw new Error('Invalid account position')
   if (row.kind === 'auto-switch' && typeof row.value !== 'boolean') throw new Error('Invalid account switch')
   if (row.kind === 'balance' && typeof row.value !== 'boolean') throw new Error('Invalid account balancing')
+  if ((row.kind === 'set-auto-assign-subagents' || row.kind === 'set-exclude-default-from-subagent-pool'
+    || row.kind === 'set-subagent-pool-participation') && typeof row.value !== 'boolean') throw new Error('Invalid account switch')
   if (row.kind === 'set-plan' && (typeof row.plan !== 'string' || !GO_PLANS.includes(row.plan as GoPlan))) throw new Error('Invalid account plan')
   return { ...row } as AccountCommand
 }
@@ -910,10 +940,43 @@ function parseResult(value: unknown): SettingsWriteResult {
   return value
 }
 
+/** Account eligibility for settings surfaces. Credential fingerprints remain on the host. */
+export interface SubagentPoolStatus {
+  accounts: { ref: string; state: 'configured' | 'unavailable' | 'unknown'; duplicateOf?: string }[]
+  eligibleRefs: string[]
+  configuredCount: number
+  ready: boolean
+  coolingRefs?: string[]
+}
+
+function parseSubagentPoolStatus(value: unknown): SubagentPoolStatus {
+  if (!value || typeof value !== 'object') throw new Error('Invalid subagent pool status')
+  const { accounts, eligibleRefs, configuredCount, ready, coolingRefs } = value as Record<string, unknown>
+  if (!Array.isArray(accounts) || accounts.length > MAX_ACCOUNTS || !Array.isArray(eligibleRefs) || eligibleRefs.length > MAX_ACCOUNTS
+    || typeof configuredCount !== 'number' || !Number.isInteger(configuredCount) || configuredCount < 0 || configuredCount > accounts.length
+    || typeof ready !== 'boolean' || coolingRefs !== undefined && (!Array.isArray(coolingRefs) || coolingRefs.length > eligibleRefs.length)) {
+    throw new Error('Invalid subagent pool status')
+  }
+  const eligible = eligibleRefs.map(parseRef)
+  const cooling = coolingRefs?.map(parseRef)
+  if (cooling?.some(ref => !eligible.includes(ref)) || cooling && new Set(cooling).size !== cooling.length) throw new Error('Invalid subagent pool cooldown')
+  return {
+    accounts: accounts.map((row: unknown) => {
+      if (!row || typeof row !== 'object') throw new Error('Invalid subagent pool account')
+      const { ref, state, duplicateOf } = row as Record<string, unknown>
+      if (state !== 'configured' && state !== 'unavailable' && state !== 'unknown') throw new Error('Invalid credential state')
+      return { ref: parseRef(ref), state, ...(duplicateOf === undefined ? {} : { duplicateOf: parseRef(duplicateOf) }) }
+    }),
+    eligibleRefs: eligible, configuredCount, ready,
+    ...(cooling === undefined ? {} : { coolingRefs: cooling }),
+  }
+}
+
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespaceMap {
     opencodeGoAccounts: {
       execute(command: AccountCommand): Promise<RemoteResult<SettingsWriteResult>>
+      readSubagentPool(): Promise<RemoteResult<SubagentPoolStatus>>
       readSession(sessionId: string): Promise<RemoteResult<GoSessionAccount>>
       selectSession(sessionId: string, ref: string): Promise<RemoteResult<GoSessionAccount>>
     }
@@ -949,11 +1012,17 @@ const commandCodec = { mode: 'strict' as const, typeSymbol: 'dsh-opencode-go#Acc
 
 const resultCodec = { mode: 'strict' as const, typeSymbol: 'dsh-opencode-go#AccountCommandResult',
   schema: { parse: parseResult }, create: () => ({ parse: parseResult }) }
+const subagentPoolCodec = { mode: 'strict' as const, typeSymbol: 'dsh-opencode-go#SubagentPoolStatus',
+  schema: { parse: parseSubagentPoolStatus }, create: () => ({ parse: parseSubagentPoolStatus }) }
 
 export const accountsRemote: TypertRemoteContribution = {
   package: 'dsh-opencode-go', descriptors: [{ id: 'dsh-opencode-go#opencodeGoAccounts/execute',
     service: 'opencodeGoAccounts', namespace: 'opencodeGoAccounts', method: 'execute', invocation: { kind: 'direct' },
     parameters: [{ name: 'command', wire: 'command', source: 'json', codec: commandCodec }], result: resultCodec }, {
+    id: 'dsh-opencode-go#opencodeGoAccounts/readSubagentPool',
+    service: 'opencodeGoAccounts', namespace: 'opencodeGoAccounts', method: 'readSubagentPool', invocation: { kind: 'direct' },
+    parameters: [], result: subagentPoolCodec,
+  }, {
     id: 'dsh-opencode-go#opencodeGoAccounts/readSession',
     service: 'opencodeGoAccounts', namespace: 'opencodeGoAccounts', method: 'readSession', invocation: { kind: 'direct' },
     parameters: [sessionParameter], result: sessionAccountCodec,

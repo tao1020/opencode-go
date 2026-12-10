@@ -84,7 +84,7 @@ describe('reasoning through Harness and SDK', () => {
     const adapter = new OpencodeGoAdapter({ config: () => configOf(gateway.url), resolveApiKey: async () => 'key' })
     const ctx = new Context(); await ctx.plugin(LlmRuntime); ctx.llm.registerAdapter(['dsh-opencode-go'], adapter)
     try {
-      expect(ctx.llm.listProviders()).toEqual([{ id: 'dsh-opencode-go', name: 'Default' }])
+      expect(ctx.llm.listProviders()).toEqual([{ id: 'dsh-opencode-go', name: 'DSH OpenCode Go' }])
       const info = await ctx.llm.resolveModelInfo('dsh-opencode-go', id)
       expect(info.reasoning?.efforts.map(choice => choice.id)).toEqual(['off', 'low', 'high', 'max'])
       expect(info.reasoning?.defaultEffort).toBeUndefined()

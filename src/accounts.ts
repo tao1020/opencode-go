@@ -7,6 +7,7 @@ import {
   accountRefOf,
   accountsOf,
   DEFAULT_GO_PLAN,
+  isLegalApiKey,
   MAX_ACCOUNTS,
   moveAccountFirst,
   type AccountSettings,
@@ -21,6 +22,7 @@ import {
 } from './contracts.ts'
 import { credentialRef, type CredentialProvider } from '@deepseek-ai/dsh-credentials'
 import type { GoAccountSettlement } from './adapter.ts'
+import { accountGateway, GoAccountHealth, type GoCooldown } from './go-account-health.ts'
 import { type OpencodeGoConfig, assertBaseURL } from './config.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { TypertRemoteService, RemoteError } from '@deepseek-ai/dsh-typert-protocol'
@@ -115,8 +117,26 @@ type AccountCredentials = Pick<CredentialProvider, 'describe' | 'resolve' | 'set
 
 type Connection = { settings: AccountSettingsWriter; credentials: AccountCredentials }
 
+type AccountSource = 'default' | 'manual' | 'subagent-pool'
+
+export interface GoSessionRoute {
+  ref?: string
+  revision: number
+  source?: AccountSource
+  primaryRemoved?: boolean
+  /** Pool cooldowns observed by the synchronous binding, for dispatch fallback. */
+  cooldowns?: readonly { ref: string; cooldown: GoCooldown }[]
+}
+
+interface SessionSelection extends GoSessionRoute {
+  notice?: GoAccountSwitch
+  seq: number
+  accountId?: string
+}
+
 function accountIdentity(config: OpencodeGoConfig): string {
-  return JSON.stringify([config.enabled, accountRefOf(config), config.accounts, config.autoSwitch, config.baseURL, config.proxyURL, config.freeBaseURL])
+  return JSON.stringify([config.enabled, accountRefOf(config), config.accounts, config.autoSwitch,
+    config.autoAssignSubagents, config.excludeDefaultFromSubagentPool, config.baseURL, config.proxyURL, config.freeBaseURL])
 }
 
 function syncedPlanPatch(accounts: readonly GoAccount[], previousPlan: GoPlan | undefined): { goPlan: GoPlan } | Record<string, never> {
@@ -139,11 +159,13 @@ export class GoAccountManager {
   private latestSeq = -1
   private notice: GoAccountSwitch | undefined
   private sessionRevision = 0
-  private readonly sessions = new Map<string, { ref?: string; notice?: GoAccountSwitch; revision: number; seq: number }>()
+  private readonly sessions = new Map<string, SessionSelection>()
+  private lastAssignedId: string | undefined
 
   constructor(
     private readonly config: () => OpencodeGoConfig,
     private readonly logger: { warn(message: string): void },
+    private readonly health = new GoAccountHealth(),
   ) {}
 
   connect(settings: AccountSettingsWriter, credentials: AccountCredentials): () => void {
@@ -153,7 +175,6 @@ export class GoAccountManager {
     return () => {
       if (this.connection !== connection) return
       this.connection = undefined
-      this.sessions.clear()
       this.signature = ''
       this.capture()
     }
@@ -210,11 +231,18 @@ export class GoAccountManager {
     })
   }
 
+  private publishCredential(ref: string, key: string): void {
+    const value = key.trim()
+    this.health.publish(ref, this.health.version(ref), isLegalApiKey(value) ? { key: value } : 'unavailable')
+  }
+
   private async executeCommand(connection: Connection, command: AccountCommand): Promise<SettingsWriteResult> {
     const { credentials } = connection
     let value = this.read(connection).value
     if (command.kind === 'auto-switch') return this.write(connection, { autoSwitch: command.value })
     if (command.kind === 'balance') return this.write(connection, { balanceAccounts: command.value })
+    if (command.kind === 'set-auto-assign-subagents') return this.write(connection, { autoAssignSubagents: command.value })
+    if (command.kind === 'set-exclude-default-from-subagent-pool') return this.write(connection, { excludeDefaultFromSubagentPool: command.value })
     if (command.kind === 'add') {
       const ref = ACCOUNT_REF_PREFIX + command.id.toUpperCase()
       if (value.accounts?.some(account => account.id === command.id && account.apiKeyEnv === ref)) return 'applied'
@@ -240,11 +268,13 @@ export class GoAccountManager {
         }
         const selected = accountRefOf(value) === previousRef && configured.every(info => !info.configured) ? ref : accountRefOf(value)
         const next = [...moveAccountFirst([...retained, added], selected)]
-        return await this.write(connection, {
+        const result = await this.write(connection, {
           accounts: next,
           apiKeyEnv: next[0]!.apiKeyEnv,
           ...(command.plan ? syncedPlanPatch(next, value.goPlan) : {}),
         })
+        this.publishCredential(ref, command.key)
+        return result
       } catch (error) {
         // A refused metadata write must not leave the new secret behind.
         await credentials.unset(credentialRef(ref)).catch(() => {
@@ -255,11 +285,19 @@ export class GoAccountManager {
     }
     const account = accountsOf(value).find(account => account.apiKeyEnv === command.ref)
     if (!account) return 'rejected'
+    if (command.kind === 'set-subagent-pool-participation') {
+      if (command.value && this.health.pool(value).accounts.some(entry => entry.ref === command.ref && entry.duplicateOf !== undefined)) return 'rejected'
+      return this.write(connection, {
+        accounts: accountsOf(value).map(entry => entry.id === account.id ? { ...entry, participateInSubagentPool: command.value } : entry),
+        apiKeyEnv: accountRefOf(value),
+      })
+    }
     if (command.kind === 'replace-key') {
       const info = await credentials.describe(credentialRef(command.ref))
       if (!info.writable) return 'rejected'
       if (!accountsOf(this.read(connection).value).some(entry => entry.id === account.id && entry.apiKeyEnv === command.ref)) return 'rejected'
       await credentials.set(credentialRef(command.ref), command.key.trim())
+      this.publishCredential(command.ref, command.key)
       return 'applied'
     }
     if (command.kind === 'remove') {
@@ -274,11 +312,13 @@ export class GoAccountManager {
       try {
         value = this.read(connection).value
         const accounts = accountsOf(value).filter(entry => entry.apiKeyEnv !== command.ref)
-        return await this.write(connection, {
+        const result = await this.write(connection, {
           accounts: [...accounts],
           apiKeyEnv: accounts[0]?.apiKeyEnv ?? accountRefOf(value),
           ...(accounts.length > 0 ? syncedPlanPatch(accounts, value.goPlan) : {}),
         })
+        this.health.forget(command.ref)
+        return result
       } catch (error) {
         if (previous && this.connection === connection && accountsOf(this.read(connection).value).some(entry => entry.id === account.id && entry.apiKeyEnv === command.ref)) await credentials.set(credentialRef(command.ref), previous.value).catch(() => {
           this.logger.warn('llm-opencode-go: could not restore an account credential after a refused removal')
@@ -303,7 +343,14 @@ export class GoAccountManager {
       return 'rejected'
     }
     if (command.kind === 'select') {
-      const next = [...moveAccountFirst(accounts, command.ref)]
+      const stored = value.accounts
+      if (!stored || !stored.some(account => account.apiKeyEnv === command.ref)) {
+        // The implicit environment reference is not an owned row: selecting it
+        // must change the active ref, never persist a synthetic `legacy:` account.
+        if (command.ref !== accountRefOf(value)) return 'rejected'
+        return this.write(connection, { apiKeyEnv: command.ref })
+      }
+      const next = [...moveAccountFirst(stored, command.ref)]
       return this.write(connection, {
         accounts: next,
         apiKeyEnv: command.ref,
@@ -338,10 +385,17 @@ export class GoAccountManager {
       this.signature = signature
       this.generation++
       this.notice = undefined
-      const refs = new Set(accountsOf(config).map(account => account.apiKeyEnv))
+      const refs = new Map(accountsOf(config).map(account => [account.apiKeyEnv, account.id]))
       for (const [id, selection] of this.sessions) {
-        if (selection.ref !== undefined && !refs.has(selection.ref)) this.sessions.delete(id)
-        else if (selection.notice) delete selection.notice
+        if (selection.ref !== undefined && (!refs.has(selection.ref)
+          || selection.accountId !== undefined && refs.get(selection.ref) !== selection.accountId)) {
+          if (selection.source !== 'subagent-pool') { this.sessions.delete(id); continue }
+          if (!selection.primaryRemoved) {
+            selection.primaryRemoved = true
+            selection.revision = ++this.sessionRevision
+          }
+        }
+        delete selection.notice
       }
     }
     return this.generation
@@ -368,11 +422,76 @@ export class GoAccountManager {
   }
 
   lastSwitch(): GoAccountSwitch | undefined { this.capture(); return this.notice }
+  subagentPool() {
+    const config = this.config()
+    const pool = this.health.pool(config)
+    const gateway = accountGateway(config)
+    const coolingRefs = pool.eligibleRefs.filter(ref => this.health.cooldown(ref, gateway) !== undefined)
+    return coolingRefs.length ? { ...pool, coolingRefs } : pool
+  }
+
+  /**
+   * Bind a verified local subagent model step in one synchronous section. The
+   * whole pool is re-scanned at dispatch, so a cooldown that starts or ends
+   * between the proposed step and this call cannot leak the excluded default
+   * account. With no healthy candidate nothing is written: the next legal
+   * model step retries from the pool after the cooldown.
+   */
+  bindSubagentSession(sessionId: string, config = this.config()): GoSessionRoute {
+    this.capture()
+    const bound = this.sessions.get(sessionId)
+    if (bound?.source) {
+      return { ref: bound.ref, source: bound.source, revision: bound.revision,
+        ...(bound.primaryRemoved ? { primaryRemoved: true } : {}) }
+    }
+    if (config.enabled && config.autoAssignSubagents) {
+      const pool = this.health.pool(config)
+      // A configured but not yet ready pool keeps the original default route
+      // instead of making every subagent fail before the user finishes setup.
+      if (!pool.ready) return this.captureSession(sessionId, config, true)
+      const ordered = accountsOf(config).filter(account => pool.eligibleRefs.includes(account.apiKeyEnv)
+        && this.health.credentialState(account.apiKeyEnv) === 'configured')
+      const start = ordered.findIndex(account => account.id === this.lastAssignedId) + 1
+      const gateway = accountGateway(config)
+      // One clock for the whole scan; the same snapshot is returned so a
+      // cooldown that expires before dispatch cannot become 'missing'.
+      const now = Date.now()
+      const cooldowns: { ref: string; cooldown: GoCooldown }[] = []
+      let selected: (typeof ordered)[number] | undefined
+      for (const account of [...ordered.slice(start), ...ordered.slice(0, start)]) {
+        const cooldown = this.health.cooldown(account.apiKeyEnv, gateway, now)
+        if (cooldown) cooldowns.push({ ref: account.apiKeyEnv, cooldown })
+        else { selected = account; break }
+      }
+      if (selected) {
+        this.lastAssignedId = selected.id
+        const route = { ref: selected.apiKeyEnv, source: 'subagent-pool' as const, revision: ++this.sessionRevision }
+        this.sessions.set(sessionId, { ...route, accountId: selected.id, seq: -1 })
+        return route
+      }
+      // The pool is ready but no candidate is usable right now. Do not fall
+      // through to the excluded default; report the pool's bounded state to
+      // the adapter.
+      return { revision: 0, source: 'subagent-pool', ...(cooldowns.length > 0 ? { cooldowns } : {}) }
+    }
+    return this.captureSession(sessionId, config, true)
+  }
+
+  /** Whether this session already has a committed route source. */
+  isSessionBound(sessionId: string): boolean {
+    this.capture()
+    return this.sessions.get(sessionId)?.source !== undefined
+  }
+
+  isSessionCurrent(sessionId: string, revision: number): boolean {
+    this.capture()
+    return (this.sessions.get(sessionId)?.revision ?? 0) === revision
+  }
 
   sessionAccount(sessionId: string, config = this.config()): GoSessionAccount & { revision: number; pending?: boolean } {
     this.capture()
     const selected = this.sessions.get(sessionId)
-    const ref = selected?.ref !== undefined && accountsOf(config).some(account => account.apiKeyEnv === selected.ref)
+    const ref = selected?.ref !== undefined && (selected.source === 'subagent-pool' || accountsOf(config).some(account => account.apiKeyEnv === selected.ref))
       ? selected.ref : accountRefOf(config)
     return {
       ref,
@@ -386,21 +505,30 @@ export class GoAccountManager {
 
   /** Give a pending dispatch a revision without pinning the default
    * account before settlement or creating state from UI reads. */
-  captureSession(sessionId: string, config = this.config()): { ref: string; revision: number; pending?: boolean } {
-    const selected = this.sessionAccount(sessionId, config)
-    if (selected.revision !== 0) return selected
+  captureSession(sessionId: string, config = this.config(), lockDefault = false): GoSessionRoute & { ref: string; pending?: boolean } {
+    const { ref, revision } = this.sessionAccount(sessionId, config)
+    const selection = this.sessions.get(sessionId)
+    if (selection?.source) return { ref, source: selection.source, revision, ...(selection.primaryRemoved ? { primaryRemoved: true } : {}) }
+    if (lockDefault) {
+      const next = ++this.sessionRevision
+      const accountId = accountsOf(config).find(account => account.apiKeyEnv === ref)?.id
+      this.sessions.set(sessionId, { ref, source: 'default', revision: next, seq: -1, ...(accountId === undefined ? {} : { accountId }) })
+      return { ref, source: 'default', revision: next }
+    }
+    if (revision !== 0) return { ref, revision, pending: true }
     const next = ++this.sessionRevision
     this.sessions.set(sessionId, { revision: next, seq: -1 })
-    return { ref: selected.ref, revision: next, pending: true }
+    return { ref, revision: next, pending: true }
   }
 
   selectSession(sessionId: string, ref: string): GoSessionAccount {
     const config = this.config()
-    if (!accountsOf(config).some(account => account.apiKeyEnv === ref)) {
+    const account = accountsOf(config).find(account => account.apiKeyEnv === ref)
+    if (!account) {
       throw new RemoteError('gateway/bad-request', 'Unknown OpenCode Go account', {})
     }
     this.capture()
-    this.sessions.set(sessionId, { ref, revision: ++this.sessionRevision, seq: -1 })
+    this.sessions.set(sessionId, { ref, accountId: account.id, source: 'manual', revision: ++this.sessionRevision, seq: -1 })
     return { ref }
   }
 
@@ -411,8 +539,10 @@ export class GoAccountManager {
 
   settle(event: GoAccountSettlement): void {
     if (event.generation !== this.capture()) return
-    if (accountIdentity(this.config()) !== accountIdentity(event.config)
-      || !accountsOf(this.config()).some(account => account.apiKeyEnv === event.ref)) return
+    const config = this.config()
+    if (accountIdentity(config) !== accountIdentity(event.config)
+      || !accountsOf(config).some(account => account.apiKeyEnv === event.ref)
+      || event.credentialVersion !== undefined && !this.health.isCurrent(event.ref, event.credentialVersion)) return
     if (event.sessionId === undefined) {
       if (event.seq < this.latestSeq) return
       this.latestSeq = event.seq
@@ -421,6 +551,7 @@ export class GoAccountManager {
     }
     const session = this.sessions.get(event.sessionId)
     if (!session || event.sessionRevision !== session.revision || event.seq < session.seq) return
+    if (event.notice && session.source === 'subagent-pool' && !this.health.pool(config).eligibleRefs.includes(event.ref)) return
     const { revision } = session
     // A 429 borrows a backup for a moment; only a real failure moves the
     // conversation. Balancing allows that fallback on its own, without the
@@ -428,8 +559,12 @@ export class GoAccountManager {
     const promote = event.notice !== undefined && event.notice.reason !== 'rate-limit'
       && (event.config.autoSwitch || event.config.balanceAccounts === true)
     const ref = promote ? event.ref : session.ref ?? accountRefOf(event.config)
+    const accountId = promote || session.ref === undefined ? accountsOf(config).find(account => account.apiKeyEnv === ref)?.id : session.accountId
     this.sessions.set(event.sessionId, {
       ref,
+      source: session.source ?? 'default',
+      ...(accountId === undefined ? {} : { accountId }),
+      ...(session.primaryRemoved && !promote ? { primaryRemoved: true } : {}),
       revision: promote && ref !== session.ref ? ++this.sessionRevision : revision,
       seq: event.seq,
       ...(event.notice ? { notice: event.notice } : {}),
@@ -445,6 +580,11 @@ export class GoAccountsService extends TypertRemoteService {
 
   execute(command: AccountCommand) {
     return this.options.manager.execute(command)
+  }
+
+  readSubagentPool() {
+    this.requireOwner()
+    return this.options.manager.subagentPool()
   }
 
   readSession(sessionId: string): GoSessionAccount {

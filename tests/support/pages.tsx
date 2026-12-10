@@ -50,7 +50,7 @@ export function pageStateOf(overrides: Partial<OpencodeGoSectionState> = {}): Op
     usagePillBorder: field('true'),
     appearanceTheme: field('native'),
     goPlan: field('go'),
-    showSidebarQuota: field('false'),
+    showSidebarQuota: field('true'),
     showModelMultiplier: field('true'),
     freeEnabled: field('false'),
     freeBaseURL: field('https://opencode.ai/inference/v1'),
@@ -70,7 +70,7 @@ export function pageStateOf(overrides: Partial<OpencodeGoSectionState> = {}): Op
     modelLimits: { overridden: false, invalid: false },
     modelLimitDraft: {},
     models: { status: 'idle' },
-    accounts: { entries: [], activeRef: 'OPENCODE_API_KEY', autoSwitch: true, busy: false, blocked: false, refreshing: false },
+    accounts: accountsStateOf([], { autoSwitch: true }),
     ...overrides,
   }
 }
@@ -84,6 +84,8 @@ export function accountsStateOf(
     entries,
     activeRef: entries[0]?.apiKeyEnv ?? 'OPENCODE_API_KEY',
     autoSwitch: false,
+    autoAssignSubagents: false,
+    excludeDefaultFromSubagentPool: false,
     busy: false,
     blocked: false,
     refreshing: false,
