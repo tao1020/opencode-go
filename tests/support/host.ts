@@ -1,11 +1,13 @@
 import { afterEach, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import Registry from '@deepseek-ai/dsh-typert-registry'
 import Gateway, { type InvokeRemoteRequest } from '@deepseek-ai/dsh-api-gateway'
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { PlainConfig, validateGoConfig, type OpencodeGoConfig } from '../../src/config.ts'
 import { GoAccountManager, type AccountSettingsWriter } from '../../src/accounts.ts'
+import { GoAccountHealth } from '../../src/go-account-health.ts'
 import { registerGoRemotes } from '../../src/index.ts'
 import { PROVIDER_ID } from '../../src/contracts.ts'
 
@@ -20,6 +22,41 @@ export function context(): Context {
   const ctx = new Context()
   contexts.add(ctx)
   return ctx
+}
+
+/**
+ * DSH 0.2.3-alpha.3's AgentRegistry injects `sessionProjections` but ships no
+ * `subagent` projection; the desktop host registers one. Test hosts stand in
+ * with the same contract: sessions created with `origin: 'subagent'` carry a
+ * continuable descriptor.
+ */
+const descriptorSeqs = new WeakMap<object, number>()
+
+/**
+ * Hosts that own a continuable subagent write `subagent/descriptor` on the
+ * child session before the model step. Test hosts call this instead of
+ * relying on the desktop host's projection.
+ */
+/** Records a descriptor for sessions whose log cannot be appended in tests. */
+export function markSubagentDescriptor(session: object): void {
+  descriptorSeqs.set(session, 0)
+}
+
+export function writeSubagentDescriptor(session: { append(type: never, data: never): { seq: number } }): void {
+  descriptorSeqs.set(session, session.append('subagent/descriptor' as never, { mode: 'continuable' } as never).seq)
+}
+
+export async function stubProjections(ctx: Context): Promise<void> {
+  await ctx.plugin(SessionProjections)
+  const projections = ctx.get('sessionProjections') as unknown as {
+    snapshot(session: { header: { origin?: string } }, keys: readonly string[]): { values: Record<string, unknown> }
+  }
+  const original = projections.snapshot.bind(projections)
+  projections.snapshot = (session, keys) => {
+    if (keys.length !== 1 || keys[0] !== 'subagent') return original(session, keys)
+    const seq = descriptorSeqs.get(session)
+    return { values: { subagent: seq !== undefined && session.header.origin === 'subagent' ? { mode: 'continuable', seq } : undefined } }
+  }
 }
 
 export function configOf(baseURL: string, overrides: Partial<OpencodeGoConfig> = {}): OpencodeGoConfig {
@@ -82,10 +119,11 @@ export function accountHarness(initial: Partial<OpencodeGoConfig> = { accounts: 
     set: vi.fn(async (ref: string, key: string) => { secrets.set(ref, key) }),
     unset: vi.fn(async (ref: string) => { secrets.delete(ref) }),
   }
-  const manager = new GoAccountManager(() => config, { warn })
+  const health = new GoAccountHealth()
+  const manager = new GoAccountManager(() => config, { warn }, health)
   const disconnect = manager.connect(settings, credentials)
   return {
-    manager, settings, credentials, secrets, writable, warn, disconnect,
+    manager, health, settings, credentials, secrets, writable, warn, disconnect,
     value: () => structuredClone(config), revision: () => revision,
     externalEdit: (patch: Partial<OpencodeGoConfig>) => { config = { ...config, ...structuredClone(patch) }; revision++; manager.settingsChanged() },
   }

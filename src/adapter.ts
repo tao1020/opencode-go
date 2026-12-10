@@ -5,6 +5,7 @@ import {
   accountsOf,
   accountRefOf,
   rotateAccountRefs,
+  assertProxyURL,
   type GoAccountSwitch,
   type GoSessionAccount,
   type ModelSource,
@@ -37,7 +38,6 @@ import type { Api, Model, Provider } from './sdk-types.ts'
 import {
   type OpencodeGoConfig,
   DEFAULT_REQUEST_PREPARATION_TIMEOUT_MS,
-  assertBaseURL,
   DEFAULT_REQUEST_TIMEOUT_MS,
 } from './config.ts'
 import {
@@ -64,31 +64,19 @@ import {
 import { createHash, randomUUID } from 'node:crypto'
 import {
   accountFallback,
+  DEFAULT_RATE_LIMIT_KEY_TTL_MS,
   gatewayKeyRejectionTtlMs,
+  type GoSessionRoute,
 } from './accounts.ts'
 import { planAccountOrder, type QuotaReading } from './quota-plan.ts'
 import { FreeBunTransport, OPENCODE_FREE_USER_AGENT } from './free-transport.ts'
 import { FreeChannelState } from './free-channel.ts'
+import { accountGateway, credentialFingerprint, GoAccountHealth, type GoCooldown } from './go-account-health.ts'
 
 const DEFAULT_MAX_TOKENS = 65_536
 
 /** setTimeout's ceiling: a distant effective-date change is re-armed once it is this close. */
 const BADGE_CLOCK_MAX_DELAY_MS = 2_147_483_647
-
-/**
- * Bound for the per-reference rejection map. Only account references are ever
- * attempted (the roster is capped at MAX_ACCOUNTS), so this cap is defensive:
- * expired entries are pruned first, and the cap only evicts under artificial
- * reference churn.
- */
-const MAX_REJECTED_KEY_REFS = 64
-
-/**
- * Bound for {@link OpencodeGoAdapter.credentialVersions}. Account rosters are
- * capped at MAX_ACCOUNTS, so the map only exceeds this under credential events
- * for references that are not current accounts.
- */
-const MAX_CREDENTIAL_VERSIONS = 64
 
 /** Diagnostics observers must never turn a working request into a failure. */
 function observe(observer: (() => void) | undefined): void {
@@ -184,6 +172,55 @@ export interface OpencodeGoRequestSnapshot {
   provider: Provider
   sessionId: string
   apiKey?: string
+  checkApiKey?: (key: string) => void
+  beforeSend?: () => void
+}
+
+type AccountSkip = { cooldown: GoCooldown } | 'missing' | 'ineligible' | 'duplicate'
+class GoAttemptSkipped extends Error {
+  constructor(readonly reason: AccountSkip) { super('OpenCode Go account became unavailable during preparation') }
+}
+
+function hasGoOutput(chunk: Exclude<StreamChunk, { type: 'usage' | 'finish' }>): boolean {
+  switch (chunk.type) {
+    case 'block-start': return false
+    case 'text-delta':
+    case 'reasoning-delta': return chunk.text.length > 0
+    case 'tool-call-delta': return chunk.name !== undefined || chunk.argumentsDelta.length > 0
+    case 'block-end': return chunk.block.type !== 'text' && chunk.block.type !== 'reasoning' || Boolean(chunk.block.text)
+  }
+}
+
+function cooldownFailure(cooldown: GoCooldown): LlmError {
+  const code = cooldown.reason === 'rate-limit' ? 'RATE_LIMIT' : cooldown.reason === 'quota' ? 'QUOTA' : 'INVALID_CREDENTIAL'
+  const message = cooldown.reason === 'rate-limit' ? 'OpenCode Go account was rate limited and is cooling down'
+    : cooldown.reason === 'quota' ? 'OpenCode Go account quota is exhausted and cooling down'
+      : 'OpenCode Go credential was rejected and is cooling down'
+  return new LlmError(message, code, cooldown.reason === 'rate-limit'
+    ? { providerRetryAfterMs: Math.max(1, cooldown.until - Date.now()) } : undefined)
+}
+
+function failureRank(code: string | undefined): number {
+  switch (code) {
+    case 'RATE_LIMIT': return 4
+    case 'QUOTA': return 3
+    case 'AUTH':
+    case 'INVALID_CREDENTIAL': return 2
+    case 'MISSING_CREDENTIAL': return 1
+    default: return 0
+  }
+}
+
+function cooldownRank(cooldown: GoCooldown): number {
+  return failureRank(cooldown.reason === 'rate-limit' ? 'RATE_LIMIT'
+    : cooldown.reason === 'quota' ? 'QUOTA' : 'INVALID_CREDENTIAL')
+}
+
+function assertGoNetwork(snapshot: OpencodeGoConfig, current: OpencodeGoConfig): void {
+  if (accountGateway(snapshot) !== accountGateway(current) || assertProxyURL(snapshot.proxyURL) !== assertProxyURL(current.proxyURL)) {
+    throw new LlmError('OpenCode Go endpoint or proxy changed; prepare the model call again', 'INVALID_PREPARED_CALL')
+  }
+  if (!current.enabled) throw new LlmError('OpenCode Go is disabled', 'NO_ADAPTER')
 }
 
 /** Validate an explicit effort against the model's own levels, without clamping. */
@@ -277,6 +314,7 @@ export class OpencodeGoRequestExecutor {
       : AbortSignal.any([options.signal, consumer.signal])
     using watchdog = idleWatchdog(upstream, config.streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
     using preparation = deadline(watchdog.signal, config.requestPreparationTimeoutMs ?? DEFAULT_REQUEST_PREPARATION_TIMEOUT_MS, 'LLM_PREPARATION_TIMEOUT')
+    let sendRejection: { error: unknown } | undefined
 
     // Protection is confirmed for exactly one route: paid Go, Flash, on the
     // OpenAI chat-completions protocol. Every other Go model and the free route
@@ -321,6 +359,7 @@ export class OpencodeGoRequestExecutor {
         () => this.options.resolveApiKey(config, preparation.signal), preparation.signal,
       )
       if (!apiKey) throw new LlmError('llm-opencode-go: no credential resolved for the route', 'MISSING_CREDENTIAL')
+      snapshot.checkApiKey?.(apiKey)
       // Image gate before any provider I/O: only catalog models declaring the
       // image modality accept one, and converting an attachment requires the
       // durable attachment service this executor was constructed with. The gate
@@ -381,7 +420,15 @@ export class OpencodeGoRequestExecutor {
       // non-ok status here; retryDeadline() already carries the parsed delay.
       const diagnosticsFetch = diagnostics.fetch
       let httpStatus: number | undefined
+      let sent = false
       const observedFetch: typeof globalThis.fetch = async (input, init) => {
+        if (!sent && snapshot.beforeSend) {
+          try { snapshot.beforeSend() } catch (error) {
+            sendRejection = { error }
+            throw error
+          }
+          sent = true
+        }
         const response = await diagnosticsFetch(input, init)
         if (!response.ok) httpStatus = response.status
         return response
@@ -423,6 +470,7 @@ export class OpencodeGoRequestExecutor {
       try {
         while (true) {
           const result = await waitWithSignal(() => watchdog.next(iterator), watchdog.signal)
+          if (sendRejection) throw sendRejection.error
           if (timeoutOf(watchdog.signal, 'LLM_REQUEST_TIMEOUT')) throw new LlmError('opencode-go whole request timeout', 'TIMEOUT')
           if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
             throw new LlmError('opencode-go stream idle timeout', 'TIMEOUT')
@@ -467,7 +515,7 @@ export class OpencodeGoRequestExecutor {
       if (options.signal?.aborted) {
         throw new LlmError('opencode-go request aborted by caller', 'ABORTED', { cause: error })
       }
-      throw error
+      throw sendRejection ? sendRejection.error : error
     }
   }
 }
@@ -490,6 +538,7 @@ export interface GoAccountSettlement {
   generation: number
   sessionId?: string
   sessionRevision?: number
+  credentialVersion?: number
   config: OpencodeGoConfig
   ref: string
   notice?: GoAccountSwitch
@@ -531,7 +580,10 @@ export interface OpencodeGoAdapterOptions extends OpencodeGoRequestExecutorOptio
    * advances on every manual pick and every promoted failure. A new revision
    * outranks a rejection recorded before the choice.
    */
-  sessionAccount?: (sessionId: string, config: OpencodeGoConfig) => GoSessionAccount & { revision: number; pending?: boolean }
+  goAccountHealth?: GoAccountHealth
+  sessionAccount?: (sessionId: string, config: OpencodeGoConfig, options: GenerateOptions) => GoSessionRoute & { pending?: boolean }
+  isSessionCurrent?: (sessionId: string, revision: number) => boolean
+  canSettleSession?: (sessionId: string, options: GenerateOptions) => boolean
   /**
    * Bind a new conversation to the account its first request starts on, so
    * later turns reuse that account's prompt cache. An existing binding wins.
@@ -571,7 +623,7 @@ interface OpencodeGoCallSnapshot extends OpencodeGoModelSnapshot {
 interface OpencodeGoDispatchSnapshot extends OpencodeGoCallSnapshot {
   sessionId: string
   routeSessionId?: string
-  sessionAccount?: { ref: string; revision: number; pending?: boolean }
+  sessionAccount?: GoSessionRoute & { pending?: boolean }
 }
 
 interface AccountCandidate {
@@ -612,33 +664,10 @@ export class OpencodeGoAdapter extends LlmAdapter {
   private readonly freeTransport = new FreeBunTransport()
   private readonly freeChannel: FreeChannelState
 
-  /** Per-reference rejection deadlines, isolated by the gateway that rejected it. */
-  private readonly rejectedKeys = new Map<string, Map<string, { until: number; reason: GoAccountSwitch['reason'] }>>()
-  /**
-   * Reference updates invalidate rejections from attempts using an older key.
-   * Values are globally monotonic epochs, so pruning never reuses a version.
-   */
-  private readonly credentialVersions = new Map<string, number>()
-  private credentialEpoch = 0
+  private readonly accountHealth: GoAccountHealth
 
   /** Advances once per new conversation so balanced sessions spend accounts in turn. */
   private accountCursor = 0
-
-  /**
-   * The last Host session revision this adapter honored. A newer revision is a
-   * manual pick or a promoted failure, and it clears that account's rejection.
-   * Bounded so a long-lived host cannot grow it without limit.
-   */
-  private readonly sessionRevisions = new Map<string, number>()
-
-  /** Remember the revision just honored, evicting the least recently seen id. */
-  private noteSessionRevision(sessionId: string, revision: number): void {
-    this.sessionRevisions.delete(sessionId)
-    this.sessionRevisions.set(sessionId, revision)
-    if (this.sessionRevisions.size <= 512) return
-    const oldest = this.sessionRevisions.keys().next()
-    if (!oldest.done) this.sessionRevisions.delete(oldest.value)
-  }
 
   /** Monotonic sequence of the latest request this adapter started. */
   private callSeq = 0
@@ -653,6 +682,7 @@ export class OpencodeGoAdapter extends LlmAdapter {
   constructor(private readonly options: OpencodeGoAdapterOptions) {
     super()
     this.source = options.source ?? 'go'
+    this.accountHealth = (this.source === 'go' ? options.goAccountHealth : undefined) ?? new GoAccountHealth(this.source)
     this.freeChannel = options.freeChannel ?? new FreeChannelState()
     this.ownsTransport = options.transport === undefined
     this.transport = options.transport ?? new ProxyTransport()
@@ -832,12 +862,11 @@ export class OpencodeGoAdapter extends LlmAdapter {
     model: LlmResolvedModelInfo
     stream: (options: GenerateOptions) => AsyncIterable<StreamChunk>
   }> {
-    const seq = this.nextCallSequence()
     const generation = this.options.accountGeneration?.() ?? 0
     const snapshot = { generation, ...await this.modelSnapshot(model, signal) }
     return {
       model: this.modelInfo(snapshot.model, snapshot.config.modelLimits),
-      stream: options => this.streamWithSnapshot(options, snapshot, seq),
+      stream: options => this.streamWithSnapshot(options, snapshot),
     }
   }
 
@@ -869,27 +898,35 @@ export class OpencodeGoAdapter extends LlmAdapter {
     yield* this.dispatch(options, this.nextCallSequence())
   }
 
-  private async *streamWithSnapshot(options: GenerateOptions, snapshot: OpencodeGoCallSnapshot, seq: number): AsyncIterable<StreamChunk> {
-    yield* this.dispatch(options, seq, snapshot)
+  private async *streamWithSnapshot(options: GenerateOptions, snapshot: OpencodeGoCallSnapshot): AsyncIterable<StreamChunk> {
+    yield* this.dispatch(options, this.nextCallSequence(), snapshot)
   }
 
   private async *dispatch(options: GenerateOptions, seq: number, prepared?: OpencodeGoCallSnapshot): AsyncIterable<StreamChunk> {
     const captured = prepared ?? { generation: this.options.accountGeneration?.() ?? 0, config: structuredClone(this.options.config()) }
     const routeSessionId = options.sessionId === undefined ? undefined : String(options.sessionId) || undefined
     const sessionId = opencodeSessionValue(routeSessionId)
-    const sessionAccount = routeSessionId && this.source === 'go'
-      ? this.options.sessionAccount?.(routeSessionId, captured.config) : undefined
     using whole = deadline(options.signal, captured.config.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, 'LLM_REQUEST_TIMEOUT')
     try {
+      whole.signal.throwIfAborted()
       if (this.source === 'free') {
-        whole.signal.throwIfAborted()
         this.freeChannel.assertReady(captured.config)
       }
+      const routeConfig = this.source === 'go' ? structuredClone(this.options.config()) : captured.config
+      if (this.source === 'go') assertGoNetwork(captured.config, routeConfig)
+      const generation = this.source === 'go' ? this.options.accountGeneration?.() ?? 0 : captured.generation
+      const sessionAccount = routeSessionId && this.source === 'go'
+        ? this.options.sessionAccount?.(routeSessionId, routeConfig, options) : undefined
       const snapshot = prepared ?? {
         generation: captured.generation,
         ...await this.modelSnapshot(options.model, whole.signal, captured.config),
       }
-      for await (const chunk of this.streamAccounts({ ...options, signal: whole.signal }, { ...snapshot, sessionId, routeSessionId, sessionAccount }, seq)) {
+      const call = { ...snapshot, generation, sessionId, routeSessionId, sessionAccount }
+      const request = { ...options, signal: whole.signal }
+      const stream = this.source === 'go'
+        ? this.streamGoAccounts(request, call, routeConfig, seq, !options.purpose && (!routeSessionId || this.options.canSettleSession?.(routeSessionId, options) !== false))
+        : this.streamFreeAccounts(request, call, seq)
+      for await (const chunk of stream) {
         yield chunk
       }
     } catch (error) {
@@ -905,10 +942,9 @@ export class OpencodeGoAdapter extends LlmAdapter {
   }
 
   /**
-   * Start a new conversation on the account with the most spendable allowance.
-   * The rotation still supplies the base order and the tie-breaker; quota only
-   * promotes an account that is clearly fuller or about to refill, so nearly
-   * equal accounts keep alternating and the prompt cache stays warm.
+   * Start a new conversation on the account with the most spendable allowance;
+   * the rotation supplies the base order and the tie-breaker, so nearly equal
+   * accounts keep alternating and the prompt cache stays warm.
    */
   private quotaOrder(pool: readonly string[]): string[] {
     const rotated = rotateAccountRefs([...pool], this.accountCursor++)
@@ -918,83 +954,260 @@ export class OpencodeGoAdapter extends LlmAdapter {
     return planAccountOrder({ refs: rotated, quota })
   }
 
-  private async *streamAccounts(options: GenerateOptions, snapshot: OpencodeGoDispatchSnapshot, seq: number): AsyncIterable<StreamChunk> {
-    const streamPublic = () => this.requestExecutor.stream(options, { config: snapshot.config, model: snapshot.model,
+  /**
+   * The last Host session revision this adapter honored. A newer revision is a
+   * manual pick or a promoted failure, and it clears that account's rejection
+   * so the next request honors the choice instead of routing around it.
+   */
+  private readonly sessionRevisions = new Map<string, number>()
+
+  private noteSessionRevision(sessionId: string, revision: number): void {
+    this.sessionRevisions.delete(sessionId)
+    this.sessionRevisions.set(sessionId, revision)
+    if (this.sessionRevisions.size <= 512) return
+    const oldest = this.sessionRevisions.keys().next()
+    if (!oldest.done) this.sessionRevisions.delete(oldest.value)
+  }
+
+  private async *streamGoAccounts(options: GenerateOptions, snapshot: OpencodeGoDispatchSnapshot,
+    routeConfig: OpencodeGoConfig, seq: number, settle: boolean,
+  ): AsyncIterable<StreamChunk> {
+    type Finish = Extract<StreamChunk, { type: 'finish' }>
+    type Usage = Extract<StreamChunk, { type: 'usage' }>
+    const gateway = accountGateway(snapshot.config)
+    const { sessionAccount: captured, routeSessionId } = snapshot
+    let session = captured
+    if (session !== undefined && routeSessionId !== undefined && session.ref !== undefined
+      && session.revision > (this.sessionRevisions.get(routeSessionId) ?? 0)) {
+      this.noteSessionRevision(routeSessionId, session.revision)
+      this.accountHealth.clearCooldown(session.ref)
+    }
+    const pooled = session?.source === 'subagent-pool'
+    // Balancing starts a conversation the Host has not pinned yet on the
+    // account with the most spendable allowance and binds it there at once, so
+    // later turns reuse that account's prompt cache instead of re-rotating.
+    const balanced = !pooled && routeConfig.balanceAccounts === true && accountsOf(routeConfig).length > 1
+    const unbound = balanced && (session === undefined || session.pending === true || session.revision === 0)
+    let preferred = pooled ? session?.ref : session?.ref ?? accountRefOf(routeConfig)
+    const pool = pooled ? this.accountHealth.pool(routeConfig).eligibleRefs : []
+    const roster = new Map(accountsOf(routeConfig).map(account => [account.apiKeyEnv, account.id]))
+    let rotation: readonly string[] | undefined
+    if (unbound) {
+      rotation = this.quotaOrder([...roster.keys()])
+      const bound = routeSessionId === undefined ? undefined : this.options.bindSessionAccount?.(routeSessionId, rotation[0]!, routeConfig)
+      if (bound !== undefined) {
+        session = { ...session, ref: bound.ref, revision: bound.revision }
+        preferred = bound.ref
+      } else preferred = rotation[0]
+    }
+    // A balanced request also fails over: its whole rotation is the backup list.
+    const fallback = (routeConfig.autoSwitch === true || balanced) && preferred !== undefined
+    const backups = pooled ? pool : rotation ?? [...roster.keys()]
+    const ordered = preferred === undefined ? [] : [preferred, ...(fallback ? backups.filter(ref => ref !== preferred) : [])]
+    const attemptedKeys = new Set<string>()
+    const skips = new Map<string, AccountSkip>()
+    let trace: { fromRef: string; reason: GoAccountSwitch['reason'] } | undefined
+    let lastFailure: { chunk: Finish; usage: Usage | undefined; retryUntil?: number } | { error: unknown; retryUntil?: number } | undefined
+    const failureOf = (entry: typeof lastFailure): LlmError['failure'] | undefined => {
+      if (entry === undefined) return undefined
+      if ('error' in entry) return entry.error instanceof LlmError ? entry.error.failure : undefined
+      return entry.chunk.reason.kind === 'error' ? entry.chunk.reason.failure : undefined
+    }
+    const retryUntilOf = (failure: LlmError['failure'] | undefined): number | undefined =>
+      failure?.code === 'RATE_LIMIT'
+        ? Date.now() + (gatewayKeyRejectionTtlMs(failure) ?? DEFAULT_RATE_LIMIT_KEY_TTL_MS) : undefined
+    const rememberFailure = (entry: NonNullable<typeof lastFailure>): void => {
+      if (lastFailure === undefined) { lastFailure = entry; return }
+      const nextRank = failureRank(failureOf(entry)?.code)
+      const currentRank = failureRank(failureOf(lastFailure)?.code)
+      if (nextRank > currentRank) { lastFailure = entry; return }
+      // Equal retryable rate limits keep the earlier deadline; a later retry
+      // must not turn a short wait into a long one.
+      if (nextRank === currentRank && nextRank === failureRank('RATE_LIMIT')
+        && (entry.retryUntil ?? Infinity) < (lastFailure.retryUntil ?? Infinity)) lastFailure = entry
+    }
+
+    const check = (ref: string, version?: number, fingerprint?: string): void => {
+      options.signal?.throwIfAborted()
+      const current = this.options.config()
+      assertGoNetwork(snapshot.config, current)
+      if (session && routeSessionId && this.options.isSessionCurrent?.(routeSessionId, session.revision) === false) {
+        throw new LlmError('OpenCode Go session account changed; prepare the model call again', 'INVALID_PREPARED_CALL')
+      }
+      if (preferred !== ref && (!(routeConfig.autoSwitch || balanced) || !(current.autoSwitch || balanced)
+        || (pooled && !this.accountHealth.pool(current).eligibleRefs.includes(ref))
+        || (preferred !== undefined && !this.accountHealth.fallbackRefs(current, preferred).includes(ref)))) {
+        throw new GoAttemptSkipped('ineligible')
+      }
+      const original = roster.get(ref)
+      const live = accountsOf(current).find(account => account.apiKeyEnv === ref)
+      if (original === undefined || original !== live?.id || (preferred === ref && session?.primaryRemoved)
+        || this.accountHealth.credentialState(ref) === 'unavailable'
+        || version !== undefined && !this.accountHealth.isCurrent(ref, version)) throw new GoAttemptSkipped('missing')
+      const cooldown = this.accountHealth.cooldown(ref, gateway, Date.now(), fingerprint)
+      if (cooldown) throw new GoAttemptSkipped({ cooldown })
+      if (fingerprint && attemptedKeys.has(fingerprint)) throw new GoAttemptSkipped('duplicate')
+    }
+
+    // A verified first step reserved the pool while none of its authorized
+    // accounts was healthy. Return the pool's cooldown facts before dispatch.
+    if (preferred === undefined) {
+      const now = Date.now()
+      for (const ref of pool) {
+        const cooldown = this.accountHealth.cooldown(ref, gateway, now)
+          ?? session?.cooldowns?.find(entry => entry.ref === ref)?.cooldown
+        skips.set(ref, cooldown ? { cooldown } : 'missing')
+      }
+    }
+
+    for (const ref of ordered) {
+      let usage: Usage | undefined
+      let billed = false
+      let emitted = false
+      let announced = false
+      const pendingBlocks: StreamChunk[] = []
+      let fingerprint: string | undefined
+      let version: number | undefined
+      let retry = false
+      const reject = (failure: LlmError['failure']): boolean => {
+        const reason = accountFallback({ failure, emitted, totalTokens: billed ? 1 : 0,
+          aborted: options.signal?.aborted === true, hasNext: true })
+        if (!reason) return false
+        const ttl = gatewayKeyRejectionTtlMs(failure)
+        const current = this.options.config()
+        if (version !== undefined && ttl !== undefined && accountGateway(current) === gateway
+          && assertProxyURL(current.proxyURL) === assertProxyURL(snapshot.config.proxyURL)
+          && accountsOf(current).some(account => account.apiKeyEnv === ref && account.id === roster.get(ref))) {
+          this.accountHealth.remember(ref, version, gateway, ttl, reason)
+        }
+        trace ??= { fromRef: ref, reason }
+        return Boolean(fallback)
+      }
+      const announce = (): void => {
+        if (!settle || announced || options.signal?.aborted) return
+        announced = true
+        const notice = trace && ref !== preferred ? { ...trace, toRef: ref, at: Date.now() } : undefined
+        observe(() => this.options.onAccountSettled?.({
+          seq, generation: snapshot.generation, config: routeConfig, ref, notice,
+          ...(session && routeSessionId ? { sessionId: routeSessionId, sessionRevision: session.revision } : {}),
+          ...(this.options.goAccountHealth && version !== undefined ? { credentialVersion: version } : {}),
+        }))
+        observe(() => this.options.onAccountSwitch?.(notice, routeConfig, seq))
+      }
+      try {
+        check(ref)
+        version = this.accountHealth.version(ref)
+        const candidateVersion = version
+        for await (const chunk of this.requestExecutor.stream(options, {
+          config: { ...snapshot.config, apiKeyEnv: ref },
+          model: snapshot.model, provider: snapshot.catalog.provider, sessionId: snapshot.sessionId,
+          checkApiKey: key => {
+            fingerprint = credentialFingerprint(key)
+            check(ref, candidateVersion, fingerprint)
+            this.accountHealth.noteAttemptKey(ref, candidateVersion, fingerprint)
+          },
+          beforeSend: () => {
+            check(ref, candidateVersion, fingerprint)
+            if (fingerprint !== undefined) attemptedKeys.add(fingerprint)
+          },
+        })) {
+          options.signal?.throwIfAborted()
+          if (chunk.type === 'usage') {
+            const { inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens } = chunk.usage
+            const positive = [inputTokens, outputTokens, totalTokens, cacheReadTokens, cacheWriteTokens, reasoningTokens].some(tokens => (tokens ?? 0) > 0)
+            if (positive || !billed) usage = chunk
+            billed ||= positive
+            continue
+          }
+          if (chunk.type === 'finish') {
+            if (chunk.reason.kind === 'error' && reject(chunk.reason.failure)) {
+              rememberFailure({ chunk, usage, retryUntil: retryUntilOf(chunk.reason.failure) })
+              retry = true
+              break
+            }
+            if (chunk.reason.kind === 'stop' || chunk.reason.kind === 'tool-calls' || chunk.reason.kind === 'max-tokens') announce()
+            yield* pendingBlocks
+            if (usage) yield usage
+            yield chunk
+            return
+          }
+          if (!emitted) {
+            if (!hasGoOutput(chunk)) { pendingBlocks.push(chunk); continue }
+            announce()
+            emitted = true
+            yield* pendingBlocks.splice(0)
+          }
+          yield chunk
+        }
+        if (!retry) { yield* pendingBlocks; if (usage) yield usage; return }
+      } catch (error) {
+        options.signal?.throwIfAborted()
+        if (error instanceof GoAttemptSkipped) {
+          skips.set(ref, error.reason)
+          if (ref === preferred && error.reason !== 'ineligible' && error.reason !== 'duplicate') {
+            trace ??= { fromRef: ref, reason: error.reason === 'missing' ? 'credential' : error.reason.cooldown.reason }
+          }
+          continue
+        }
+        if (!(error instanceof LlmError) || !reject(error.failure)) {
+          yield* pendingBlocks
+          if (usage) yield usage
+          throw error
+        }
+        rememberFailure({ error, retryUntil: retryUntilOf(error.failure) })
+      }
+    }
+    options.signal?.throwIfAborted()
+    const cooldowns = [...skips.values()].flatMap(skip => typeof skip === 'object' ? [skip.cooldown] : [])
+    // Among skipped candidates, severity wins first and the earlier deadline
+    // breaks a tie; `until` alone must not let a credential cooldown outrank
+    // an exhausted quota.
+    const bestSkip = cooldowns.reduce<GoCooldown | undefined>((best, next) => {
+      if (best === undefined) return next
+      const rank = cooldownRank(next) - cooldownRank(best)
+      return rank > 0 || (rank === 0 && next.until < best.until) ? next : best
+    }, undefined)
+    if (lastFailure === undefined) {
+      if (bestSkip) throw cooldownFailure(bestSkip)
+      throw new LlmError(session?.primaryRemoved && !routeConfig.autoSwitch
+        ? 'The session account was removed; select an OpenCode Go account'
+        : 'OpenCode Go has no usable credential for this request', 'MISSING_CREDENTIAL')
+    }
+    const lastCode = failureOf(lastFailure)?.code
+    const lastRank = failureRank(lastCode)
+    if (bestSkip) {
+      const skipRank = cooldownRank(bestSkip)
+      if (skipRank > lastRank) throw cooldownFailure(bestSkip)
+      // Two retryable rate limits keep the earlier deadline even when one came
+      // from a failed attempt and the other from a skipped cooldown.
+      if (skipRank === lastRank && lastCode === 'RATE_LIMIT'
+        && bestSkip.until < (lastFailure.retryUntil ?? Infinity)) throw cooldownFailure(bestSkip)
+    }
+    if ('error' in lastFailure) throw lastFailure.error
+    if (lastFailure.usage) yield lastFailure.usage
+    yield lastFailure.chunk
+  }
+
+  /** Free keeps its own saved-key and public fallback policy. */
+  private async *streamFreeAccounts(options: GenerateOptions, snapshot: OpencodeGoDispatchSnapshot, seq: number): AsyncIterable<StreamChunk> {
+    const config = snapshot.config
+    const streamPublic = () => this.requestExecutor.stream(options, { config, model: snapshot.model,
       provider: snapshot.catalog.provider, sessionId: snapshot.sessionId, apiKey: 'public' })
-    if (this.source === 'free' && !freeReusesSavedKeys(snapshot.config)) {
-      // A Free endpoint that is neither official nor the Go gateway's own origin
-      // must never receive saved account credentials: send public access only,
-      // and report why without reading or echoing any key.
+    if (!freeReusesSavedKeys(config)) {
       observe(() => this.options.onFreeCredentialWithheld?.({
-        reason: 'unbound-free-endpoint',
-        freeBaseURL: endpointOrigin(snapshot.config.freeBaseURL),
+        reason: 'unbound-free-endpoint', freeBaseURL: endpointOrigin(config.freeBaseURL),
       }))
       yield* streamPublic()
       return
     }
-    const accounts = accountsOf(snapshot.config)
-    if (this.source === 'go' && accounts.length === 0) throw new LlmError('OpenCode Go has no accounts', 'MISSING_CREDENTIAL')
-    const refs = accounts.map(account => account.apiKeyEnv)
-    // Balancing moves a new conversation's starting account, so several
-    // subscriptions are spent at once. The Host then binds the conversation to
-    // that account, keeping its prompt cache warm; only a real failure moves it.
-    const balanced = this.source === 'go' && snapshot.config.balanceAccounts === true && refs.length > 1
-    // Failover during one request: the explicit auto-switch setting, or
-    // balancing, which already spreads requests over every account.
-    const failover = snapshot.config.autoSwitch === true || balanced
+    const preferred = accountRefOf(config)
+    const ordered = accountsOf(config).map(account => account.apiKeyEnv)
     const now = Date.now()
-    const gateway = assertBaseURL(this.source === 'go' ? snapshot.config.baseURL : snapshot.config.freeBaseURL,
-      this.source === 'go' ? 'baseURL' : 'freeBaseURL')
-    // An explicit pick in the Host bumps the session revision. It outranks the
-    // gateway's earlier rejection of that account, so the next request tries it
-    // instead of silently routing around a choice the user just made.
-    const sessionId = snapshot.routeSessionId
-    let sessionAccount = snapshot.sessionAccount
-    // A pending capture already carries a revision but no account: balancing
-    // may still choose its start account.
-    const pending = sessionAccount?.pending === true
-    if (sessionAccount !== undefined && sessionId !== undefined
-      && sessionAccount.revision > (this.sessionRevisions.get(sessionId) ?? 0)) {
-      this.noteSessionRevision(sessionId, sessionAccount.revision)
-      this.rejectedKeys.delete(sessionAccount.ref)
-    }
-    // Expired rejections are pruned before every attempt, so the map stays
-    // bounded by recently rejected references instead of growing with history.
-    this.pruneRejectedKeys(now)
-    const usable = refs.filter(ref => now >= (this.rejectedKeys.get(ref)?.get(gateway)?.until ?? 0))
-    // The conversation's own account is tried first; balancing chooses it only
-    // for a conversation the Host has not pinned yet.
-    let preferred = sessionAccount?.ref ?? accountRefOf(snapshot.config)
-    const pool = usable.length > 0 ? usable : refs
-    let rotation: string[] | undefined
-    if (this.source !== 'free' && balanced && (sessionAccount === undefined || sessionAccount.revision === 0 || pending)) {
-      rotation = this.quotaOrder(pool)
-      const bound = sessionId === undefined ? undefined : this.options.bindSessionAccount?.(sessionId, rotation[0]!, snapshot.config)
-      if (bound !== undefined) {
-        preferred = bound.ref
-        sessionAccount = bound
-        if (sessionId !== undefined) this.noteSessionRevision(sessionId, bound.revision)
-      } else {
-        preferred = rotation[0]!
-      }
-    }
-    // Rejected accounts stay out of the rotation until their window lapses. A
-    // bound account that is cooling down is skipped for this request only: the
-    // binding stays, so the conversation returns to it afterwards.
-    const ordered = this.source === 'free' ? refs
-      : balanced ? [preferred, ...(rotation ?? pool).filter(ref => ref !== preferred)]
-      : failover ? [...new Set([preferred, ...refs])]
-      : [preferred]
-    // A balanced request is not a fallback: the account it starts on is the
-    // preferred one for this dispatch, so only a real failover reports a switch.
-    const startRef = preferred
-    const dispatchUsable = ordered.filter(ref => usable.includes(ref))
-    const candidates = this.accountCandidates(snapshot.config, ordered, dispatchUsable, options.signal)
+    const gateway = accountGateway(config, 'free')
+    const usable = ordered.filter(ref => !this.accountHealth.cooldown(ref, gateway, now))
+    const candidates = this.freeAccountCandidates(config, ordered, usable, options.signal)
     let candidate = await candidates.next()
-    if (candidate.done) {
-      if (this.source === 'free') yield* streamPublic()
-      return
-    }
+    if (candidate.done) { yield* streamPublic(); return }
     let switchReason: GoAccountSwitch['reason'] | undefined
     let failedRef: string | undefined
     let publicFallback = false
@@ -1005,17 +1218,14 @@ export class OpencodeGoAdapter extends LlmAdapter {
       let retry = false
       const retryFailure = async (failure: { code: string; providerRetryAfterMs?: number } | undefined): Promise<boolean> => {
         const reason = accountFallback({ failure, emitted, totalTokens: usage?.usage.totalTokens ?? 0,
-          aborted: options.signal?.aborted === true, hasNext: failover || this.source === 'free' })
-        const rejectionTtlMs = failure ? gatewayKeyRejectionTtlMs(failure) : undefined
-        if (!emitted && !options.signal?.aborted && !usage?.usage.totalTokens && rejectionTtlMs !== undefined
-          && credentialVersion === (this.credentialVersions.get(ref) ?? 0)) {
-          const rejectionReason = failure?.code === 'RATE_LIMIT' ? 'rate-limit'
-            : failure?.code === 'QUOTA' ? 'quota'
-              : failure?.code === 'REGION_RESTRICTED' ? 'region' : 'credential'
-          this.rememberRejectedKey(ref, gateway, rejectionTtlMs, rejectionReason)
+          aborted: options.signal?.aborted === true, hasNext: true })
+        const ttl = failure ? gatewayKeyRejectionTtlMs(failure) : undefined
+        if (!emitted && !options.signal?.aborted && !usage?.usage.totalTokens && ttl !== undefined) {
+          const rejectionReason = failure?.code === 'RATE_LIMIT' ? 'rate-limit' : failure?.code === 'QUOTA' ? 'quota' : 'credential'
+          this.accountHealth.remember(ref, credentialVersion, gateway, ttl, rejectionReason)
         }
         if (!reason || !failure) return false
-        if (failover) {
+        if (config.autoSwitch) {
           const next = await candidates.next()
           if (!next.done) {
             switchReason ??= reason
@@ -1024,41 +1234,23 @@ export class OpencodeGoAdapter extends LlmAdapter {
             return true
           }
         }
-        // Public Free access remains available when saved credentials are
-        // rejected, including when switching between saved accounts is off.
-        publicFallback = this.source === 'free' && ['INVALID_CREDENTIAL', 'AUTH'].includes(failure.code)
+        publicFallback = ['INVALID_CREDENTIAL', 'AUTH'].includes(failure.code)
         return publicFallback
       }
       const announce = (): void => {
         if (emitted) return
-        const serving = ref
-        // A bound account that is merely cooling down is paused, not replaced:
-        // balancing skips it for this request and the binding stays.
-        const pausedMain = balanced && failedRef === undefined && skippedRef === preferred
-        const skippedMain = skippedRef === preferred ? this.rejectedKeys.get(preferred)?.get(gateway) : undefined
-        const replaced = skippedMain !== undefined ? preferred : failedRef ?? skippedRef ?? preferred
-        const notice: GoAccountSwitch | undefined = serving === preferred || pausedMain ? undefined : {
-          // The notice names the account the journey left: the first one that
-          // failed this request, else the first one skipped for a remembered
-          // rejection.
-          fromRef: replaced,
-          toRef: serving,
-          reason: skippedMain?.reason ?? switchReason ?? this.rejectedKeys.get(replaced)?.get(gateway)?.reason ?? 'credential',
-          at: Date.now(),
+        const skippedMain = skippedRef === preferred ? this.accountHealth.cooldown(preferred, gateway) : undefined
+        const replaced = skippedMain ? preferred : failedRef ?? skippedRef ?? preferred
+        const notice: GoAccountSwitch | undefined = ref === preferred ? undefined : {
+          fromRef: replaced, toRef: ref, at: Date.now(),
+          reason: skippedMain?.reason ?? switchReason ?? this.accountHealth.cooldown(replaced, gateway)?.reason ?? 'credential',
         }
-        // Account observers track session selection and drive UI notices; a throwing
-        // observer must not turn an already-successful stream into a failure. The
-        // Host persists a promotion from this event, so a real failure moves the
-        // conversation for good while a remembered rejection only pauses it.
-        observe(() => this.options.onAccountSettled?.({
-          seq, generation: snapshot.generation, config: snapshot.config, ref: serving, notice,
-          ...(sessionAccount !== undefined && sessionId !== undefined ? { sessionId, sessionRevision: sessionAccount.revision } : {}),
-        }))
-        observe(() => this.options.onAccountSwitch?.(notice, snapshot.config, seq))
+        observe(() => this.options.onAccountSettled?.({ seq, generation: snapshot.generation, config, ref, notice }))
+        observe(() => this.options.onAccountSwitch?.(notice, config, seq))
       }
       try {
         for await (const chunk of this.requestExecutor.stream(options, {
-          config: { ...snapshot.config, apiKeyEnv: ref },
+          config: { ...config, apiKeyEnv: ref },
           model: snapshot.model, provider: snapshot.catalog.provider, sessionId: snapshot.sessionId,
           ...apiKey === undefined ? {} : { apiKey },
         })) {
@@ -1083,21 +1275,13 @@ export class OpencodeGoAdapter extends LlmAdapter {
     if (publicFallback) yield* streamPublic()
   }
 
-  /** Resolve Free keys only when selecting an account or retrying a failed attempt. */
-  private async *accountCandidates(config: OpencodeGoConfig, ordered: readonly string[], usable: readonly string[], signal?: AbortSignal): AsyncGenerator<AccountCandidate> {
-    if (this.source === 'go') {
-      const refs = ordered.filter(ref => usable.includes(ref))
-      const candidates = refs.length > 0 ? refs : ordered
-      const skippedRef = ordered.find(ref => !candidates.includes(ref))
-      for (const ref of candidates) yield { ref, skippedRef, credentialVersion: this.credentialVersions.get(ref) ?? 0 }
-      return
-    }
+  private async *freeAccountCandidates(config: OpencodeGoConfig, ordered: readonly string[], usable: readonly string[], signal?: AbortSignal): AsyncGenerator<AccountCandidate> {
     const groups = config.autoSwitch ? [usable, ordered.filter(ref => !usable.includes(ref))] : [ordered]
     for (const refs of groups) {
       let found = false
       const skippedRef = refs === usable ? ordered.find(ref => !usable.includes(ref)) : undefined
       for (const ref of refs) {
-        const credentialVersion = this.credentialVersions.get(ref) ?? 0
+        const credentialVersion = this.accountHealth.version(ref)
         let apiKey: string | undefined
         {
           // Dispose before yielding: inference must not consume a backup's preparation budget.
@@ -1119,59 +1303,9 @@ export class OpencodeGoAdapter extends LlmAdapter {
     }
   }
 
-  /** Drop expired rejections so the maps stay bounded by the recent window. */
-  private pruneRejectedKeys(now: number): void {
-    for (const [ref, gateways] of this.rejectedKeys) {
-      for (const [gateway, { until }] of gateways) if (now >= until) gateways.delete(gateway)
-      if (gateways.size === 0) this.rejectedKeys.delete(ref)
-    }
-  }
-
-  private rememberRejectedKey(ref: string, gateway: string, ttlMs: number, reason: GoAccountSwitch['reason']): void {
-    const now = Date.now()
-    this.pruneRejectedKeys(now)
-    const rejected = this.rejectedKeys.get(ref) ?? new Map()
-    rejected.set(gateway, { until: now + ttlMs, reason })
-    this.rejectedKeys.set(ref, rejected)
-    // Defensive cap: only account references are attempted, so this can only
-    // evict under artificial reference churn. Expired entries were pruned first,
-    // which keeps the normal working set at the live roster size.
-    while (this.rejectedKeys.size > MAX_REJECTED_KEY_REFS) {
-      const oldest = this.rejectedKeys.keys().next().value
-      if (oldest === undefined || oldest === ref) break
-      this.rejectedKeys.delete(oldest)
-    }
-  }
-
-  /** A stored change to a reference outranks the gateway's last rejection of it. */
-  forgetRejectedKey(ref: string): void {
-    // Globally monotonic epochs: pruning the map can never reuse a version, so
-    // a request that captured a stale version still fails the guard.
-    this.credentialEpoch += 1
-    this.credentialVersions.set(ref, this.credentialEpoch)
-    this.rejectedKeys.delete(ref)
-    this.pruneCredentialVersions()
-  }
-
-  /**
-   * Keep the version map bounded: account rosters are at most MAX_ACCOUNTS, so
-   * only references that are not current accounts can push it over the cap.
-   * Those are evicted first; the roster entries are kept. A pruned entry reads
-   * as version 0 (unchanged), which cannot falsely match an attempt that saw a
-   * real epoch (>= 1); requests started before a reference's first change keep
-   * their 0 and are only reachable in the artificial overflow/rename window.
-   */
-  private pruneCredentialVersions(): void {
-    if (this.credentialVersions.size <= MAX_CREDENTIAL_VERSIONS) return
-    const roster = new Set(accountsOf(this.options.config()).map(account => account.apiKeyEnv))
-    for (const ref of this.credentialVersions.keys()) {
-      if (this.credentialVersions.size <= MAX_CREDENTIAL_VERSIONS) return
-      if (!roster.has(ref)) this.credentialVersions.delete(ref)
-    }
-    while (this.credentialVersions.size > MAX_CREDENTIAL_VERSIONS) {
-      const oldest = this.credentialVersions.keys().next().value
-      if (oldest === undefined) return
-      this.credentialVersions.delete(oldest)
-    }
+  /** A stored change outranks the gateway's last rejection of this reference. */
+  forgetRejectedKey(ref: string, credentialChanged = true): void {
+    if (!this.options.goAccountHealth || this.source === 'free') this.accountHealth.reconcile(this.options.config())
+    this.accountHealth.forget(ref, credentialChanged)
   }
 }

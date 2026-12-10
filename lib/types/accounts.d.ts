@@ -2,6 +2,7 @@
 import { type SettingsWriteResult, type GoAccountSwitch, type GoSessionAccount, type AccountCommand, type GoUsage } from './contracts.ts';
 import { type CredentialProvider } from '@deepseek-ai/dsh-credentials';
 import type { GoAccountSettlement } from './adapter.ts';
+import { GoAccountHealth, type GoCooldown } from './go-account-health.ts';
 import { type OpencodeGoConfig } from './config.ts';
 import type { Context } from '@deepseek-ai/cordis';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
@@ -66,10 +67,23 @@ export declare function gatewayKeyRejectionTtlMs(failure: {
     providerRetryAfterMs?: number;
 }): number | undefined;
 type AccountCredentials = Pick<CredentialProvider, 'describe' | 'resolve' | 'set' | 'unset'>;
+type AccountSource = 'default' | 'manual' | 'subagent-pool';
+export interface GoSessionRoute {
+    ref?: string;
+    revision: number;
+    source?: AccountSource;
+    primaryRemoved?: boolean;
+    /** Pool cooldowns observed by the synchronous binding, for dispatch fallback. */
+    cooldowns?: readonly {
+        ref: string;
+        cooldown: GoCooldown;
+    }[];
+}
 /** Profile changes are serialized. Request selections belong to the individual session. */
 export declare class GoAccountManager {
     private readonly config;
     private readonly logger;
+    private readonly health;
     private connection;
     private queue;
     private generation;
@@ -80,9 +94,10 @@ export declare class GoAccountManager {
     private notice;
     private sessionRevision;
     private readonly sessions;
+    private lastAssignedId;
     constructor(config: () => OpencodeGoConfig, logger: {
         warn(message: string): void;
-    });
+    }, health?: GoAccountHealth);
     connect(settings: AccountSettingsWriter, credentials: AccountCredentials): () => void;
     private enqueue;
     private read;
@@ -94,6 +109,7 @@ export declare class GoAccountManager {
      * its own form (model visibility, auto-switch, ...).
      */
     updateProfile(patch: Record<string, unknown>): Promise<SettingsWriteResult>;
+    private publishCredential;
     private executeCommand;
     /**
      * The Host announces every revision of this profile entry, including edits
@@ -114,15 +130,26 @@ export declare class GoAccountManager {
         revision: number;
     }) | undefined;
     lastSwitch(): GoAccountSwitch | undefined;
+    subagentPool(): import("./contracts.ts").SubagentPoolStatus;
+    /**
+     * Bind a verified local subagent model step in one synchronous section. The
+     * whole pool is re-scanned at dispatch, so a cooldown that starts or ends
+     * between the proposed step and this call cannot leak the excluded default
+     * account. With no healthy candidate nothing is written: the next legal
+     * model step retries from the pool after the cooldown.
+     */
+    bindSubagentSession(sessionId: string, config?: OpencodeGoConfig): GoSessionRoute;
+    /** Whether this session already has a committed route source. */
+    isSessionBound(sessionId: string): boolean;
+    isSessionCurrent(sessionId: string, revision: number): boolean;
     sessionAccount(sessionId: string, config?: OpencodeGoConfig): GoSessionAccount & {
         revision: number;
         pending?: boolean;
     };
     /** Give a pending dispatch a revision without pinning the default
      * account before settlement or creating state from UI reads. */
-    captureSession(sessionId: string, config?: OpencodeGoConfig): {
+    captureSession(sessionId: string, config?: OpencodeGoConfig, lockDefault?: boolean): GoSessionRoute & {
         ref: string;
-        revision: number;
         pending?: boolean;
     };
     selectSession(sessionId: string, ref: string): GoSessionAccount;
@@ -136,6 +163,7 @@ export declare class GoAccountsService extends TypertRemoteService {
         manager: GoAccountManager;
     });
     execute(command: AccountCommand): Promise<SettingsWriteResult>;
+    readSubagentPool(): import("./contracts.ts").SubagentPoolStatus;
     readSession(sessionId: string): GoSessionAccount;
     selectSession(sessionId: string, ref: string): GoSessionAccount;
     private requireOwner;

@@ -23,8 +23,8 @@
 
 - 🧭 **Sidebar Console (7 Sub-pages, opt-in)**: Enable **Sidebar entry** to add a hand-drawn `go` stone entry right after the plugin market in DSH's sidebar, opening a full-page console (**Overview / Usage / Accounts / Models / Appearance / Advanced / About**) with 0-account onboarding, inline account switching, and an interactive 7-day bar chart, sharing one state controller with Settings. Off by default; older hosts automatically stay on Settings + the in-place history dialog.
 - 🧮 **Smart Per-Model Call Estimation & Workload Profiles**: Assign each account's OpenCode Go tier (`Go ($10)` / `Go Plus ($40)` / `Go Teams ($20)`). Combining gateway `/models` rates, monthly tier caps, and the three quota windows, the plugin lets you compare **Light Q&A / Coding / Long Agent** workload profiles and subscription plans in the model detail card, surfaces bottleneck windows and `Peak` / `Off-peak` multipliers inside the composer popover, and shows a monthly alert badge when monthly usage reaches `≥ 80%` or hits a limit.
-- 📊 **5 Input Quota Pill Styles + 3×2 Live Sandbox + Bento Theme Previews**: Keep subscription usage beside the chat composer in **Badge (default), Concentric rings, Level fill, Dual mini-bars, or Minimal rings** with an independent **Show border** toggle, rich Native / Classic Bento previews, a live 6th-tile sandbox, viewport collision clamping, and lazy per-account quota previews in the switcher.
-- 🛡️ **Automatic Multi-Account Failover**: Manage up to 20 accounts with whole-row multi-expand comparison, one-click **Set as current**, and drag-to-reorder priority. On HTTP `401/403`, `429`, or exhausted quota, the plugin silently retries backup accounts **before output starts** (temporary 429 cooldowns borrow backups without rewriting primary order).
+- 📊 **5 Input Quota Pill Styles + Standalone Live Preview + Bento Theme Previews**: Keep subscription usage beside the chat composer in **Badge (default), Concentric rings, Level fill, Dual mini-bars, or Minimal rings** with an independent **Show border** toggle, rich Native / Classic Bento previews, a standalone live preview strip above the 5 style cards, viewport collision clamping, and lazy per-account quota previews in the switcher.
+- 🛡️ **Multi-Account Routing**. Manage up to 20 accounts and drag to reorder them. In Web settings, opt in to assigning accounts to new local subagents or to switching to an eligible backup after a rate limit, quota, or credential error.
 - 💰 **Official Workspace History Dashboard**: Powered directly by OpenCode Console's daily CSV across all clients in the selected workspace (UTC calendar days), with today / 7 / 30 / 90-day ranges, **Token breakdown (interactive clickable legend filtering) / Request count / Usage amount** trend modes, a sticky-column detail table with **Cache hit rate**, distribution cross-highlighting, and CSV export.
 - 🆓 **Dual Dynamic Model Catalogs (Free is opt-in, off by default)**: Go and platform Free routes discover models independently from their `/models` endpoints, preserve overlapping IDs, support enabled/disabled filters, sorting (default / quota rate / context / release), one-click **Enable all / Disable all** with affected counts and **Undo**, 3-state input modality indicators, quick thinking-budget chips, and a guided Free-channel enable card.
 - ⚡ **Connection Probe, Prompt-Cache Affinity & Single Save Gesture**: Test draft gateway and proxy latency directly from **Advanced** via keyless `/models` discovery, read human-friendly unit conversions (`≈ 5 min`, `≈ 20.0 MB`, `≈ 4.2 MP`), reset individual fields, copy credential-free Markdown diagnostics from **About**, and keep every non-advanced edit applied immediately.
@@ -48,19 +48,19 @@ Requires DSH `0.2.3-alpha.3` or later. See [development](docs/development.md) fo
 
 ### 1. Install the plugin
 
-> 💡 **Release note**: The current repository release is **`0.11.0`** (upstream 0.5.4 with the Go console, resident quota strip and analytics KPI fix, on top of this fork’s quota-aware balancing, region cooldowns and privacy guard). If npm has not synced the latest build yet, prefer **Option A** below using the tracked [`dsh-opencode-go-0.11.0.tgz`](dsh-opencode-go-0.11.0.tgz) at the repository root.
+> 💡 **Release note**: The current repository release is **`0.12.0`** (upstream 0.5.4 with the Go console, resident quota strip and analytics KPI fix, on top of this fork’s quota-aware balancing, region cooldowns and privacy guard). If npm has not synced the latest build yet, prefer **Option A** below using the tracked [`dsh-opencode-go-0.12.0.tgz`](dsh-opencode-go-0.12.0.tgz) at the repository root.
 
 #### Option A: Manual install from the tracked `.tgz` tarball (recommended for latest release / DS Bot & Desktop)
 
-1. **Download the `.tgz` package**: Download [`dsh-opencode-go-0.11.0.tgz`](dsh-opencode-go-0.11.0.tgz) ([direct raw link](https://github.com/Duskriver/dsh-opencode-go/raw/main/dsh-opencode-go-0.11.0.tgz)) to a space-free local folder (e.g. `~/Downloads/dsh-opencode-go-0.11.0.tgz`). If you cloned this repo, the tarball is already in the root directory.
+1. **Download the `.tgz` package**: Download [`dsh-opencode-go-0.12.0.tgz`](dsh-opencode-go-0.12.0.tgz) ([direct raw link](https://github.com/Duskriver/dsh-opencode-go/raw/main/dsh-opencode-go-0.12.0.tgz)) to a space-free local folder (e.g. `~/Downloads/dsh-opencode-go-0.12.0.tgz`). If you cloned this repo, the tarball is already in the root directory.
 2. **Install via DSH / DS Bot UI**: Go to **Plugins → Add plugin** (remove any older `dsh-opencode-go` entry first — your saved keys and settings are preserved), paste the full local path to the `.tgz` file, click **Install → Enable now**, and **fully restart** the desktop app or `dsh web`.
 3. **Or install via CLI**:
    ```sh
    # Web profile (replace with your local .tgz path)
-   dsh plugin --profile web add ./dsh-opencode-go-0.11.0.tgz
+   dsh plugin --profile web add ./dsh-opencode-go-0.12.0.tgz
 
    # Headless profile
-   dsh plugin --profile headless add ./dsh-opencode-go-0.11.0.tgz
+   dsh plugin --profile headless add ./dsh-opencode-go-0.12.0.tgz
    ```
    *See the [advanced guide](docs/advanced.en.md#manual-installation-and-offline-updates-tgz) for troubleshooting `ERR_PNPM_MISSING_TARBALL_INTEGRITY` and offline updates.*
 
@@ -73,26 +73,28 @@ Requires DSH `0.2.3-alpha.3` or later. See [development](docs/development.md) fo
 
 ### 2. First-time setup
 
-1. After restarting, open **Settings → OpenCode Go** and verify the version reads `0.11.0`.
+1. After restarting, open **Settings → OpenCode Go** and verify the version reads `0.12.0`.
 2. Under **Accounts**, click **Add account**, enter a name and your OpenCode Go API key, and select your **Subscription plan** (for display-only request-count estimates).
 3. *(Optional)* Under **Overview**, enable **Sidebar entry** to add the hand-drawn `go` row to DSH's sidebar and unlock the full 7-tab console.
 4. Select any model under **DSH OpenCode Go** in a conversation and check live usage right beside the composer.
 
-## 📱 DSH Go app (0.5.4)
+## 📱 DSH Go app (0.6.2)
 
 In the DSH Go **native** UI:
 
 - A compact line **`account 5h xx% · W xx% · M xx%`** is kept above the composer (account name plus the three quota windows, on by default; separators tighten automatically when 100% values would exceed 24 characters); tap it to open the native console. The line uses the plugin's own transparent monochrome mark (native secondary-icon look).
-- The **Go console** capsule is kept as the management entry and fallback for older apps. It opens the same native page:
-  - **Quota**: the default/session account's 5-hour, weekly and monthly used percentages, relative reset times, warning/rate-limit states and refresh. The console refreshes every 60 seconds while open and reads the new account immediately after a switch or removal.
-  - **Accounts**: current-account dropdown, plan, auto-failover; add/remove account live in collapsed sections.
-  - **Models**: search, paginated multi-select switches (8 per page), previous/next, enable/disable all, refresh catalog.
-  - The three areas are tabs so the page stays compact; actionable list rows are gone, so a `>` no longer implies the wrong interaction.
-- The native settings form gains **Keep the Go quota above the composer** (on by default). Turning it off hides only the composer line; the console capsule and the Web usage pill are unaffected.
+- The **Go console** has four tabs — **Quota / Accounts / Pool / Models** — and follows the DSH Go accent (`accent: 'app'`).
+  - **Quota**: account, plan and scope collapse into a tinted summary card; the three windows sit in a grouped surface card. Preview a backup account without switching, then use **Use in this session / Set as default**; the latest automatic fallback is shown. With no accounts the tab shows only an empty state instead of an empty dropdown and three 0% bars.
+  - **Accounts**: a strategy card summarises count, scope, feedback and auto-failover; identity state becomes a row of `tag`s, while rename / replace key / remove collapse into an `accordion`. Switching accounts also patches the rename draft. The environment account stays read-only.
+  - **Pool**: automatic subagent assignment, exclude the default account, multi-select participation and one-tap selection; enabling the switch with nothing checked auto-selects every eligible account (Web parity), and rolls the switch back with a clear notice when two distinct keys are not available.
+  - **Models**: the Go / Free filter becomes `segmented`, search and multi-select sit in a surface card, and paging no longer raises a toast.
+- A separate **Go usage** native panel adds today / 7 / 30 / 90-day ranges, a 2×2 KPI grid with sparkline trends for requests, tokens and spend, a daily trend and model ranking. Small CSVs can be copied directly; larger ones point back to the Web exporter.
+- New native entries: **Accounts** and **Usage** in the composer's plus panel, **Go accounts** and **Go usage** in the conversation info sidebar, plus chat plugin sheet / conversation plugin tab / plugin detail placements. Older apps ignore unknown surfaces; the capsule, composer line and the `features` console keep working.
+- The native settings form keeps **Keep the Go quota above the composer** (on by default). Turning it off hides only the composer line; the console capsule, plus-panel entries and the Web usage pill are unaffected.
+- The native settings page still hides Web-only appearance/style fields and the account/pool/model-visibility fields now managed by the console, while connection, proxy, timeout and image limits remain editable.
+- The API-key field is **plain text** (DSH Go views have no password input). The key is written to the host credential service on submit and immediately cleared; it is never echoed back or logged. The full DSH Go **Web mode** keeps the complete desktop-like UI. Requires the local engine + dsh-go bridge; SSH/relay hosts fall back to the Web entry.
 
-The API-key field is **plain text** (DSH Go views have no password input). The key is written to the host credential service on submit and immediately cleared; it is never echoed back or logged. The native settings page hides Web-only appearance/style fields and the fields now managed by the console, while the full DSH Go **Web mode** keeps the complete desktop-like UI. Requires the local engine + dsh-go bridge; SSH/relay hosts fall back to the Web entry.
-
-Install 0.5.4: download [`dsh-opencode-go-0.5.4.tgz`](dsh-opencode-go-0.5.4.tgz) and use **Plugins → Add plugin → local path** in DSH Go.
+Install 0.12.0: download [`dsh-opencode-go-0.12.0.tgz`](dsh-opencode-go-0.12.0.tgz) and use **Plugins → Add plugin → local path** in DSH Go.
 
 > **Single Save gesture**: Only **Advanced settings** (gateway URLs, proxy, timeouts, and image budgets) require clicking **Save**; every other toggle and option applies immediately.
 
@@ -147,21 +149,22 @@ Open **Appearance** (in the console or Settings — all changes apply immediatel
 ![Appearance settings: Native/Classic live theme previews, 5 input quota pill styles, and border toggle](docs/assets/appearance-settings.png)
 
 - **5 input quota styles + independent border toggle**: Choose from **Badge (default)**, **Concentric rings**, **Level fill**, **Dual mini-bars**, and **Minimal rings** with live previews, and combine any style with **Show border** (framed pill fill vs. borderless transparent look).
-- **Display modes & smart polling**: **Auto (default)** shows the pill only for **DSH OpenCode Go** models; **Always** keeps it visible with other providers; **Off** hides it and stops polling. Polls quietly every minute while visible, pauses when hidden, and refreshes immediately on return. Click the account chip in the popover to switch accounts in place.
-- **Independent sidebar quota card**: Enable **Show quota in the sidebar** to see all three windows in the expanded sidebar (or a compact icon when collapsed); open the account chip to search and preview any account read-only, and use the chip’s return segment to switch the view back to the conversation’s main account.
+- **Display modes & smart polling**: **Auto** (default) shows the pill only for **DSH OpenCode Go** models; **Always** keeps it visible with other providers; **Off** hides it and stops polling. Polls quietly every minute while visible, pauses when hidden, and refreshes immediately on return. Click the account chip in the popover to switch accounts in place.
+- **Independent sidebar quota card (docked by default)**: The bottom-left corner shows the three-window card when expanded, or a compact icon when collapsed. Without a configured key, both the card and the icon offer **Configure account** and open **Settings → OpenCode Go** on Overview instead of drawing empty progress bars; the normal readings return automatically after a key is configured. The float button detaches the board inside the DSH window: drag directly by its header (arrow keys supported), resize horizontally from its left or right edge (260–480 px while height stays natural to content), or collapse it via the header button or double-click into a compact single-row floating pill. Press dock to return it to the sidebar; position, width, and collapsed state are remembered locally across reloads. The board docks automatically if the window cannot fit its chrome, and hosts without `shell.overlay` keep it docked and hide the float action. To turn it off: **Settings → OpenCode Go → Appearance → Show quota in the sidebar**.
 - **Two cohesive themes (`appearanceTheme`)**: **DSH Native (default)** follows DSH and third-party themes via public Host semantic tokens while keeping strong control borders and chart series on WCAG 1.4.11 (≥ 3:1) contrast values; **OpenCode Go Classic** keeps warm paper / charcoal surfaces and terracotta accents while following the Host's light/dark scheme.
 
 ---
 
 ## 🛡️ Multi-Account Management & Failover
 
-Manage up to 20 accounts under **Accounts**:
+Manage up to 20 accounts in **Settings → OpenCode Go → Overview → Accounts** on the web, or in the sidebar console's **Accounts** tab.
 
 ![Accounts page: drag reordering, subscription plans, expanded Bento quota tiles, and automatic fallback](docs/assets/accounts.png)
 
-- **Drag order = priority**: The first account is the default for new conversations. The composer capsule changes the main account for this conversation. The sidebar account list lets you inspect any account's quota.
-- **Pre-output automatic fallback**: With **Automatic fallback** enabled, eligible quota, credential and rate-limit errors try available accounts in saved order. A serving backup becomes the conversation's main account after quota or credential failures. Transient rate limits borrow a backup for the request. Requests with output or billed usage and canceled requests are never re-sent.
-- **5-minute cooldown & credential isolation**: Rejected keys cool down in memory for 5 minutes to avoid retry storms. Keys live exclusively in DSH's credential service and are never echoed back to the UI.
+- **Assign accounts to new subagents.** Configure at least two accounts with different API keys, choose the participating accounts inside the **Assign accounts to subagents** card (turning the switch on with none selected auto-selects all eligible accounts, and a one-click select-eligible button is also available), and enable **Assign accounts to subagents** (off by default). Each new local subagent without an account gets an available participant on its first Go call, rotating in drag order. **Exclude the default account from subagent assignment** reserves the default for parent conversations and remembers its participation choice. Entries with the same API key count as one unit of capacity.
+- **Keep the conversation's main account.** Parent conversations use the default or their manually selected account, and existing bindings take precedence. Sessions restored after a restart use ordinary routing. If the pool loses eligibility, assignment pauses and remembers the switch setting. Configure the feature from the web settings in this release.
+- **Control failover separately.** With **Automatic fallback** enabled, an automatically assigned conversation can borrow only from its participant pool. Ordinary and manually bound conversations can also use dedicated backups outside that pool. A rate limit borrows a backup temporarily. After a quota or credential failure, a successful backup becomes the conversation's main account. Quota follows the main account, while sidebar previews only change the displayed account. Requests are never replayed after output, positive usage, or cancellation.
+- **Cooldowns and credentials.** Go rechecks accounts before each send. When every authorized account is cooling down, Go returns a local failure so the host can back off. Transient rate limits honor `Retry-After`, and quota and credential rejections usually cool down for five minutes. Saved API keys stay in DSH's credential service.
 
 ---
 
@@ -255,7 +258,7 @@ Per repository policy, every change touching packed files updates the single tra
 <details>
 <summary><strong>Q: Why does installing by package name still give an older version (e.g. 0.4.0) or a collapsed settings panel in DS Bot?</strong></summary>
 
-The npm registry may lag behind the repository. Download [`dsh-opencode-go-0.11.0.tgz`](dsh-opencode-go-0.11.0.tgz) locally, remove the older `dsh-opencode-go` entry (saved keys and settings remain intact), install from the local `.tgz` path, and fully restart DS Bot / DSH. See [manual installation and offline updates](docs/advanced.en.md#manual-installation-and-offline-updates-tgz).
+The npm registry may lag behind the repository. Download [`dsh-opencode-go-0.12.0.tgz`](dsh-opencode-go-0.12.0.tgz) locally, remove the older `dsh-opencode-go` entry (saved keys and settings remain intact), install from the local `.tgz` path, and fully restart DS Bot / DSH. See [manual installation and offline updates](docs/advanced.en.md#manual-installation-and-offline-updates-tgz).
 </details>
 
 <details>
@@ -291,7 +294,7 @@ Context plus output allowance likely exceeded the model's context window. Run `/
 <details>
 <summary><strong>Q: What should I do about HTTP 429 rate limits when dispatching many parallel subagents on a single account?</strong></summary>
 
-Dispatching many parallel subagents on the same provider/model with a single account can trigger upstream rate limiting (often returning a 15–18s `Retry-After`). The plugin defaults the Go route's retry `maxDelayMs` cap to **`30,000 ms`** (tunable under **Advanced → Request retry**, or via `retryPolicy` in a patch config). If rate limits persist, reduce subagent concurrency, stagger dispatches, or add multiple accounts with **Automatic fallback** enabled.
+Running many subagents on one account can trigger upstream rate limits. In the web **Accounts** settings, check the accounts that should participate and turn on **Assign accounts to subagents** to spread new local subagents across them. **Automatic fallback** separately controls switching after a failure. DSH still governs how many subagents run concurrently. The host retry delay for Go is capped at **`30,000 ms`** by default and can be adjusted under **Advanced → Request retry**.
 </details>
 
 ---
@@ -302,7 +305,7 @@ Dispatching many parallel subagents on the same provider/model with a single acc
 
 ```sh
 dsh plugin --profile web remove dsh-opencode-go
-dsh plugin --profile web add /path/to/dsh-opencode-go-0.11.0.tgz
+dsh plugin --profile web add /path/to/dsh-opencode-go-0.12.0.tgz
 ```
 
 *In DS Bot / DSH Desktop UI, remove the old plugin entry, add the local `.tgz` path, enable it, and fully quit and reopen the app.*
@@ -328,3 +331,15 @@ dsh plugin --profile web remove dsh-opencode-go
 - 📋 [Changelog](CHANGELOG.md)
 - 🐛 [Issues and suggestions](https://github.com/Duskriver/dsh-opencode-go/issues)
 - 📄 [MIT license](LICENSE)
+
+---
+
+## ⭐ Star History
+
+<a href="https://www.star-history.com/?repos=duskriver%2Fdsh-opencode-go&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=duskriver/dsh-opencode-go&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=duskriver/dsh-opencode-go&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=duskriver/dsh-opencode-go&type=date&legend=top-left" />
+ </picture>
+</a>

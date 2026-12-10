@@ -4,10 +4,14 @@ import { validReleaseDate, type PriceMultiplier } from './pricing.ts';
 export { validReleaseDate, type PriceMultiplier };
 /** Public DSH route and the private SDK transport have separate identities. */
 export declare const PROVIDER_ID = "dsh-opencode-go";
-export declare const DISPLAY_NAME = "Default";
+export declare const DISPLAY_NAME = "DSH OpenCode Go";
 export declare const FREE_PROVIDER_ID = "dsh-opencode-free";
 export declare const FREE_DISPLAY_NAME = "DSH OpenCode Free";
 export type ModelSource = 'go' | 'free';
+/** Printable ASCII excluding space: the characters HTTP headers carry verbatim. */
+export declare const LEGAL_API_KEY: RegExp;
+/** Trim and validate a credential for storage, request headers and pool health. */
+export declare function isLegalApiKey(raw: string): boolean;
 /** Go keeps its legacy keys; Free owns a separate settings namespace. */
 export declare function modelSettingsKey(model: {
     id: string;
@@ -33,6 +37,12 @@ export declare const DEFAULT_USAGE_PILL_STYLE: UsagePillStyle;
 export declare const DEFAULT_USAGE_PILL_BORDER = true;
 /** Default visibility of per-model quota multipliers in the conversation model selector. */
 export declare const DEFAULT_SHOW_MODEL_MULTIPLIER = true;
+/**
+ * Draw the sidebar quota board by default so a fresh install can guide the
+ * reader to account setup. A profile that explicitly stored `false` keeps the
+ * board hidden.
+ */
+export declare const DEFAULT_SHOW_SIDEBAR_QUOTA = true;
 /** Accepted in profiles saved before 0.4.5 and mapped to `badge` without a border. */
 export declare const LEGACY_USAGE_PILL_STYLE: "plain";
 /** Resolve stored pill style and border flag, migrating legacy `'plain'` to borderless `'badge'`. */
@@ -56,6 +66,7 @@ export type GoAccount = {
     apiKeyEnv: string;
     /** Optional display-only subscription tier used to convert quota percentages into call/token estimates. */
     plan?: GoPlan;
+    participateInSubagentPool?: boolean;
 };
 /** Resolve one account's display-only Go tier, falling back to the profile default. */
 export declare function accountPlanOf(account: Pick<GoAccount, 'plan'> | undefined, fallback?: GoPlan): GoPlan;
@@ -77,6 +88,8 @@ export interface AccountSettings {
     autoSwitch?: boolean;
     /** Start each request on the next saved account, spending every subscription at once. */
     balanceAccounts?: boolean;
+    autoAssignSubagents?: boolean;
+    excludeDefaultFromSubagentPool?: boolean;
     goPlan?: GoPlan;
 }
 export declare function accountRefOf(settings: AccountSettings): string;
@@ -218,6 +231,8 @@ export interface OpencodeGoConfig {
     autoSwitch?: boolean;
     /** Start each request on the next saved account; the saved order stays unchanged. */
     balanceAccounts?: boolean;
+    autoAssignSubagents?: boolean;
+    excludeDefaultFromSubagentPool?: boolean;
     /** Discovery/usage base; the official Go gateway selects inference endpoints by protocol. */
     baseURL: string;
     /** Platform discovery base; only explicitly free chat models are served. */
@@ -434,15 +449,38 @@ export type AccountCommand = {
     kind: 'balance';
     value: boolean;
 } | {
+    kind: 'set-auto-assign-subagents';
+    value: boolean;
+} | {
+    kind: 'set-exclude-default-from-subagent-pool';
+    value: boolean;
+} | {
+    kind: 'set-subagent-pool-participation';
+    ref: string;
+    value: boolean;
+} | {
     kind: 'set-plan';
     ref: string;
     plan: GoPlan;
 };
 export declare function parseAccountCommand(value: unknown): AccountCommand;
+/** Account eligibility for settings surfaces. Credential fingerprints remain on the host. */
+export interface SubagentPoolStatus {
+    accounts: {
+        ref: string;
+        state: 'configured' | 'unavailable' | 'unknown';
+        duplicateOf?: string;
+    }[];
+    eligibleRefs: string[];
+    configuredCount: number;
+    ready: boolean;
+    coolingRefs?: string[];
+}
 declare module '@deepseek-ai/dsh-typert-protocol' {
     interface TypertRemoteNamespaceMap {
         opencodeGoAccounts: {
             execute(command: AccountCommand): Promise<RemoteResult<SettingsWriteResult>>;
+            readSubagentPool(): Promise<RemoteResult<SubagentPoolStatus>>;
             readSession(sessionId: string): Promise<RemoteResult<GoSessionAccount>>;
             selectSession(sessionId: string, ref: string): Promise<RemoteResult<GoSessionAccount>>;
         };

@@ -8,9 +8,11 @@ import { type CompatibleImageRequestTarget } from './conversion.ts';
 import { type PrivacyMaskClient } from './privacy.ts';
 import { ProxyTransport } from './transport.ts';
 import { OpencodeGoCatalog } from './catalog.ts';
+import { type GoSessionRoute } from './accounts.ts';
 import { type QuotaReading } from './quota-plan.ts';
 import { FreeBunTransport } from './free-transport.ts';
 import { FreeChannelState } from './free-channel.ts';
+import { GoAccountHealth } from './go-account-health.ts';
 /**
  * Whether the Free route may reuse saved Go credentials. A saved key is bound
  * to the endpoint it was configured for: the official platform gateway over
@@ -82,6 +84,8 @@ export interface OpencodeGoRequestSnapshot {
     provider: Provider;
     sessionId: string;
     apiKey?: string;
+    checkApiKey?: (key: string) => void;
+    beforeSend?: () => void;
 }
 /** Shares the adapter's transport without owning its lifetime or retrying accounts. */
 export declare class OpencodeGoRequestExecutor {
@@ -106,6 +110,7 @@ export interface GoAccountSettlement {
     generation: number;
     sessionId?: string;
     sessionRevision?: number;
+    credentialVersion?: number;
     config: OpencodeGoConfig;
     ref: string;
     notice?: GoAccountSwitch;
@@ -150,10 +155,12 @@ export interface OpencodeGoAdapterOptions extends OpencodeGoRequestExecutorOptio
      * advances on every manual pick and every promoted failure. A new revision
      * outranks a rejection recorded before the choice.
      */
-    sessionAccount?: (sessionId: string, config: OpencodeGoConfig) => GoSessionAccount & {
-        revision: number;
+    goAccountHealth?: GoAccountHealth;
+    sessionAccount?: (sessionId: string, config: OpencodeGoConfig, options: GenerateOptions) => GoSessionRoute & {
         pending?: boolean;
     };
+    isSessionCurrent?: (sessionId: string, revision: number) => boolean;
+    canSettleSession?: (sessionId: string, options: GenerateOptions) => boolean;
     /**
      * Bind a new conversation to the account its first request starts on, so
      * later turns reuse that account's prompt cache. An existing binding wins.
@@ -196,24 +203,9 @@ export declare class OpencodeGoAdapter extends LlmAdapter {
     private readonly requestExecutor;
     private readonly freeTransport;
     private readonly freeChannel;
-    /** Per-reference rejection deadlines, isolated by the gateway that rejected it. */
-    private readonly rejectedKeys;
-    /**
-     * Reference updates invalidate rejections from attempts using an older key.
-     * Values are globally monotonic epochs, so pruning never reuses a version.
-     */
-    private readonly credentialVersions;
-    private credentialEpoch;
+    private readonly accountHealth;
     /** Advances once per new conversation so balanced sessions spend accounts in turn. */
     private accountCursor;
-    /**
-     * The last Host session revision this adapter honored. A newer revision is a
-     * manual pick or a promoted failure, and it clears that account's rejection.
-     * Bounded so a long-lived host cannot grow it without limit.
-     */
-    private readonly sessionRevisions;
-    /** Remember the revision just honored, evicting the least recently seen id. */
-    private noteSessionRevision;
     /** Monotonic sequence of the latest request this adapter started. */
     private callSeq;
     /** Pending reload for the next tariff-window flip; unref'd, so it never holds the Host open. */
@@ -294,27 +286,22 @@ export declare class OpencodeGoAdapter extends LlmAdapter {
     private streamWithSnapshot;
     private dispatch;
     /**
-     * Start a new conversation on the account with the most spendable allowance.
-     * The rotation still supplies the base order and the tie-breaker; quota only
-     * promotes an account that is clearly fuller or about to refill, so nearly
-     * equal accounts keep alternating and the prompt cache stays warm.
+     * Start a new conversation on the account with the most spendable allowance;
+     * the rotation supplies the base order and the tie-breaker, so nearly equal
+     * accounts keep alternating and the prompt cache stays warm.
      */
     private quotaOrder;
-    private streamAccounts;
-    /** Resolve Free keys only when selecting an account or retrying a failed attempt. */
-    private accountCandidates;
-    /** Drop expired rejections so the maps stay bounded by the recent window. */
-    private pruneRejectedKeys;
-    private rememberRejectedKey;
-    /** A stored change to a reference outranks the gateway's last rejection of it. */
-    forgetRejectedKey(ref: string): void;
     /**
-     * Keep the version map bounded: account rosters are at most MAX_ACCOUNTS, so
-     * only references that are not current accounts can push it over the cap.
-     * Those are evicted first; the roster entries are kept. A pruned entry reads
-     * as version 0 (unchanged), which cannot falsely match an attempt that saw a
-     * real epoch (>= 1); requests started before a reference's first change keep
-     * their 0 and are only reachable in the artificial overflow/rename window.
+     * The last Host session revision this adapter honored. A newer revision is a
+     * manual pick or a promoted failure, and it clears that account's rejection
+     * so the next request honors the choice instead of routing around it.
      */
-    private pruneCredentialVersions;
+    private readonly sessionRevisions;
+    private noteSessionRevision;
+    private streamGoAccounts;
+    /** Free keeps its own saved-key and public fallback policy. */
+    private streamFreeAccounts;
+    private freeAccountCandidates;
+    /** A stored change outranks the gateway's last rejection of this reference. */
+    forgetRejectedKey(ref: string, credentialChanged?: boolean): void;
 }

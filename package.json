@@ -1,6 +1,6 @@
 {
   "name": "dsh-opencode-go",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "OpenCode Go model provider and settings UI for DeepSeek Harness",
   "icon": "assets/icon.png",
   "type": "module",
@@ -82,16 +82,88 @@
           "panel": "go-console"
         }
       ],
+      "composer.tools": [
+        {
+          "id": "tool-go-accounts",
+          "label": {
+            "zh": "账号",
+            "en": "Accounts"
+          },
+          "icon": "team",
+          "panel": "go-accounts"
+        },
+        {
+          "id": "tool-go-usage",
+          "label": {
+            "zh": "用量",
+            "en": "Usage"
+          },
+          "icon": "chart",
+          "panel": "go-usage"
+        }
+      ],
+      "session.actions": [
+        {
+          "id": "session-go-accounts",
+          "label": {
+            "zh": "Go 账号",
+            "en": "Go accounts"
+          },
+          "icon": "team",
+          "effect": {
+            "type": "open",
+            "page": "panel:go-accounts"
+          }
+        },
+        {
+          "id": "session-go-usage",
+          "label": {
+            "zh": "Go 用量",
+            "en": "Go usage"
+          },
+          "icon": "chart",
+          "effect": {
+            "type": "open",
+            "page": "panel:go-usage"
+          }
+        }
+      ],
       "panels": [
         {
           "id": "go-console",
           "title": {
-            "zh": "OpenCode Go",
-            "en": "OpenCode Go"
+            "zh": "Go 控制台",
+            "en": "Go console"
           },
           "icon": "wallet",
           "placement": [
-            "features"
+            "features",
+            "plugin",
+            "chat.panel"
+          ]
+        },
+        {
+          "id": "go-accounts",
+          "title": {
+            "zh": "Go 账号",
+            "en": "Go accounts"
+          },
+          "icon": "team",
+          "placement": [
+            "session.tab",
+            "chat.panel"
+          ]
+        },
+        {
+          "id": "go-usage",
+          "title": {
+            "zh": "Go 用量",
+            "en": "Go usage"
+          },
+          "icon": "chart",
+          "placement": [
+            "features",
+            "session.tab"
           ]
         }
       ]
@@ -115,6 +187,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.2.0-alpha.2",
+    "@deepseek-ai/dsh-agent": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-api-gateway": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-api-remotes": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-api-settings-controller": ">=0.2.3-alpha.3",
@@ -131,6 +204,7 @@
     "@deepseek-ai/dsh-fs": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-launch-environment": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-llm": ">=0.2.3-alpha.3",
+    "@deepseek-ai/dsh-session-projection": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-settings": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-timeout": ">=0.2.3-alpha.3",
     "@deepseek-ai/dsh-typert-protocol": ">=0.2.3-alpha.3",
@@ -228,6 +302,12 @@
     "zustand": "~4.4.7"
   },
   "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-agent": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-projection": {
+      "optional": true
+    },
     "@deepseek-ai/dsh-api-remotes": {
       "optional": true
     },

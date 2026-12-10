@@ -16,6 +16,7 @@ import {
   USAGE_PILL_STYLES,
   DEFAULT_USAGE_PILL_BORDER,
   DEFAULT_SHOW_MODEL_MULTIPLIER,
+  DEFAULT_SHOW_SIDEBAR_QUOTA,
   LEGACY_USAGE_PILL_STYLE,
   resolveUsagePillAppearance,
   type UsagePillStyle,
@@ -60,7 +61,7 @@ const fields = {
   // The console page is opt-in: a plugin install must not grow the sidebar.
   sidebarEntry: z.boolean().default(false),
   usageDisplay: z.union(USAGE_DISPLAY_MODES.map(mode => z.const(mode))).default(DEFAULT_USAGE_DISPLAY),
-  showSidebarQuota: z.boolean().default(false),
+  showSidebarQuota: z.boolean().default(DEFAULT_SHOW_SIDEBAR_QUOTA),
   // Native-only: the DSH Go composer strip. Localized descriptions are accepted by
   // the runtime but the installed schemastery type still declares string only.
   showComposerQuota: z.boolean().default(true)
@@ -80,9 +81,12 @@ const fields = {
     id: z.string().required(), name: z.string().required(),
     apiKeyEnv: z.string().role('credential-ref').pattern(ACCOUNT_REF_PATTERN).required(),
     plan: z.union(GO_PLANS.map(plan => z.const(plan))),
+    participateInSubagentPool: z.boolean(),
   })).max(MAX_ACCOUNTS)]).default(null),
   autoSwitch: z.boolean().default(false),
   balanceAccounts: z.boolean().default(false),
+  autoAssignSubagents: z.boolean().default(false),
+  excludeDefaultFromSubagentPool: z.boolean().default(false),
   // Settings rebuild and serialize this schema before sending it to clients.
   // Keep it data-only: a rehydrated transform loses its callback on forwarding.
   baseURL: z.string().default(DEFAULT_BASE_URL),
@@ -149,7 +153,7 @@ const DSH_GO_HIDDEN_FIELDS = new Set<keyof typeof fields>([
   'sidebarEntry', 'usageDisplay', 'showSidebarQuota', 'showModelMultiplier',
   'usagePillStyle', 'usagePillBorder', 'appearanceTheme',
   // Managed by the native console page instead of the native settings form.
-  'accounts', 'autoSwitch', 'modelVisibility',
+  'accounts', 'autoSwitch', 'autoAssignSubagents', 'excludeDefaultFromSubagentPool', 'modelVisibility',
   // Advanced Web-only editors; Web mode keeps the full settings page.
   'modelLimits', 'retryPolicy',
 ])

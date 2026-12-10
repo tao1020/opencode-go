@@ -26,19 +26,24 @@ import { GoRowIcon } from './GoMark.tsx'
 import { GoPage } from './pages/Page.tsx'
 import { setPageTab } from './pages/nav.ts'
 import type { PageInjected, PageReaders, PageTab } from './pages/types.ts'
-import { PAGE_PANEL_ID, PAGE_SIDEBAR_ORDER, SETTINGS_SECTION_ID, type GoLayoutService } from './host-slots.ts'
+import { PAGE_PANEL_ID, PAGE_SIDEBAR_ORDER, SETTINGS_SECTION_ID, SHELL_OVERLAY_SLOT, type GoLayoutService } from './host-slots.ts'
 import { isDshGoIslandContext, watchDshGoIsland } from './dsh-go-context.ts'
 import { installSettingsNavIcon } from './settings-nav-icon.tsx'
+import { openOpencodeGoSettings } from './settings-navigation.ts'
+import { installSettingsModelsEntry } from './settings-models-entry.tsx'
 import { ModelLabel } from './ModelLabel.tsx'
 import { createSharedModelCatalog, type SharedModelCatalog } from './model-catalog-store.ts'
 import { createSharedUsageStore, type SharedUsageStore } from './usage-store.ts'
+import { createSidebarQuotaPlacement } from './sidebar-quota-placement.ts'
 import {
   OpencodeGoSectionController,
   type OpencodeGoSettings,
   type ExecuteAccountCommand,
 } from './controller.ts'
 import { en, zh, type OpencodeGoKey } from './presentation.ts'
-import { UsagePill, SidebarQuota, type UsagePillProps } from './UsagePill.tsx'
+import { UsagePill, type UsagePillProps } from './UsagePill.tsx'
+import { SidebarQuota, SidebarQuotaOverlay, type SidebarQuotaProps } from './SidebarQuota.tsx'
+import type { SidebarCredentialReader } from './usage-shared.tsx'
 import { createSnapshotStore } from '@deepseek-ai/dsh-client-store'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -96,7 +101,12 @@ export function apply(ctx: ClientContext): void {
 }
 
 function mountSettings(ctx: ClientContext, scope: ConfigForm<OpencodeGoSettings>, modelsReady: Promise<unknown>): void {
-  const executeAccountCommand = accountCommands(ctx)
+  let readSubagentPool: ClientContext['remote']['opencodeGoAccounts']['readSubagentPool'] | undefined
+  let onPoolReaderReady: (() => void) | undefined
+  const executeAccountCommand = accountCommands(ctx, read => {
+    readSubagentPool = read
+    if (read) onPoolReaderReady?.()
+  })
   const endpointKey = (): string => {
     const value = scope.getSnapshot().value
     return JSON.stringify([value?.baseURL ?? '', value?.freeBaseURL ?? '', value?.proxyURL ?? ''])
@@ -109,14 +119,17 @@ function mountSettings(ctx: ClientContext, scope: ConfigForm<OpencodeGoSettings>
   let layout: GoLayoutService | undefined
   ctx.inject(['layout'], child => { layout = (child as unknown as { layout: GoLayoutService }).layout })
   ctx.effect(() => () => { layout = undefined }, 'llm-opencode-go: layout release')
-  const openPage = (tab: PageTab = 'overview'): void => {
-    setPageTab(tab)
+  const openPage = (tab: PageTab = 'overview', accountRef?: string): boolean => {
+    if (layout === undefined) return false
     try {
-      layout?.selectPanel(PAGE_PANEL_ID)
+      layout.selectPanel(PAGE_PANEL_ID)
     } catch {
       // The host rejects ids that are not registered yet (for example while the
-      // page's slot is still declaring). The tab choice is kept for the next open.
+      // page's slot is still declaring). Let the entry point open its dialog.
+      return false
     }
+    setPageTab(tab, accountRef)
+    return true
   }
   let readAccount: ((ref: string) => Promise<GoUsage>) | undefined
   ctx.inject(['remote.opencodeGoUsage'], ready => {
@@ -157,7 +170,12 @@ function mountSettings(ctx: ClientContext, scope: ConfigForm<OpencodeGoSettings>
     // of reaching for a context that never injected it.
     if (readAccount === undefined) throw new Error('OpenCode Go account usage is unavailable in this session')
     return readAccount(ref)
-  }, executeAccountCommand)
+  }, executeAccountCommand, async () => {
+    await modelsReady
+    return readSubagentPool?.()
+  })
+  onPoolReaderReady = () => { controller.notifySubagentPoolAvailable() }
+  if (readSubagentPool) controller.notifySubagentPoolAvailable()
   ctx.effect(() => () => controller.dispose())
   const t = ctx.locale.bind(NS) as OpencodeGoSectionInjected['t']
   const localeOf = (): string => ctx.locale.getLocale().active
@@ -178,7 +196,15 @@ function mountSettings(ctx: ClientContext, scope: ConfigForm<OpencodeGoSettings>
     ...(pageRegistered() ? { openPage } : {}),
   })
   pageRegistered = registerSidebarPage(ctx, pageInjected, () => layout, scope)
-  registerUsagePill(ctx, scope, undefined, readers, openPage, pageRegistered, readModelsCatalog, sharedCatalog)
+  const placement = createSidebarQuotaPlacement()
+  const describeCredentials: SidebarCredentialReader = async refs => {
+    const result = await ctx.remote.credentials.describe([...refs])
+    if (!result.ok) throw result.error
+    return result.value
+  }
+  const openAccountSettings = (): Promise<boolean> => openOpencodeGoSettings({ label: t('nav') })
+  registerUsagePill(ctx, scope, undefined, readers, openPage, pageRegistered, readModelsCatalog, sharedCatalog,
+    describeCredentials, openAccountSettings, placement)
 
   ctx.effect(() => {
     const refresh = (ref: string): void => {
@@ -194,6 +220,22 @@ function mountSettings(ctx: ClientContext, scope: ConfigForm<OpencodeGoSettings>
   // the Web settings section inside its islands so the native settings page is
   // the only settings surface; full Web mode (no island marker) keeps it.
   if (!isDshGoIslandContext()) {
+    // Settings → Models lists configurable providers (DSH 0.2.2+) and renders
+    // our card inside the plugin's row; the card opens this plugin's own
+    // settings page, where accounts, keys and model switches actually live.
+    // Both disposers are withdrawn together. The island can arrive after the
+    // section is registered; leaving the Models card up would hide the host
+    // Edit button and point at a navigation row that no longer exists.
+    let disposeModelsEntry: (() => void) | undefined
+    disposeModelsEntry = installSettingsModelsEntry(
+      ctx,
+      () => ({
+        open: t('modelsEntryOpen'),
+        hint: t('modelsEntryHint'),
+        unavailable: t('modelsEntryUnavailable'),
+      }),
+      () => t('nav'),
+    )
     let disposeSection: (() => void) | undefined
     disposeSection = ctx.slots.inject('settings.section', () => ctx.slots.register({
       name: 'settings.section',
@@ -206,6 +248,9 @@ function mountSettings(ctx: ClientContext, scope: ConfigForm<OpencodeGoSettings>
       const dispose = disposeSection
       disposeSection = undefined
       dispose?.()
+      const disposeEntry = disposeModelsEntry
+      disposeModelsEntry = undefined
+      disposeEntry?.()
     })
     ctx.effect(() => () => stopIslandWatch())
   }
@@ -222,7 +267,8 @@ function createPageReaders(
   ctx: ClientContext,
   endpointKey?: () => string,
 ): { readers: PageReaders; usageStore: () => SharedUsageStore | undefined } {
-  const readers: PageReaders = {}
+  const analyticsReady = createSnapshotStore(false)
+  const readers: PageReaders = { analyticsReady }
   let sharedUsage: SharedUsageStore | undefined
   ctx.inject(['remote.opencodeGoUsage'], usageScope => {
     const remote = (usageScope as ClientContext).remote
@@ -253,6 +299,12 @@ function createPageReaders(
         if (!result.ok) throw result.error
         return result.value
       }
+      analyticsReady.set(true)
+      analyticsScope.effect(() => () => {
+        readers.readAnalytics = undefined
+        readers.exportAnalytics = undefined
+        analyticsReady.set(false)
+      })
     })
   })
   return { readers, usageStore: () => sharedUsage }
@@ -416,7 +468,9 @@ function registerModelLabel(
   }, 'llm-opencode-go: model label opt-in')
 }
 
-export function accountCommands(ctx: Context): ExecuteAccountCommand {
+export function accountCommands(ctx: Context,
+  poolReader?: (read: ClientContext['remote']['opencodeGoAccounts']['readSubagentPool'] | undefined) => void,
+): ExecuteAccountCommand {
   const unavailable: ExecuteAccountCommand = async () => 'unknown'
   let execute = unavailable
   ctx.inject(['remote.opencodeGoAccounts'], ready => {
@@ -426,7 +480,13 @@ export function accountCommands(ctx: Context): ExecuteAccountCommand {
         return result.ok ? result.value : 'unknown'
       }
       execute = connected
-      return () => { if (execute === connected) execute = unavailable }
+      const remote = ready.remote.opencodeGoAccounts
+      poolReader?.(typeof remote.readSubagentPool === 'function' ? () => remote.readSubagentPool() : undefined)
+      return () => {
+        if (execute !== connected) return
+        execute = unavailable
+        poolReader?.(undefined)
+      }
     })
   })
   return command => execute(command)
@@ -437,19 +497,27 @@ export function accountCommands(ctx: Context): ExecuteAccountCommand {
  * @param settings - the profile ConfigForm backing every account surface.
  * @param selectAccount - optional selection handler for hosts embedding the indicator.
  * @param readers - shared usage/analytics readers (page and pill share one set).
- * @param openPage - open the console page, or undefined on hosts without it.
+ * @param openPage - open the console page and report whether the host accepted it.
  * @param canOpenPage - whether the opt-in console page is registered right now;
  * read at click time so withdrawing the entry restores the in-place dialog.
+ * @param readModels - model catalog reader for the pill's active-model estimate.
+ * @param catalog - shared model catalog cache.
+ * @param describeCredentials - batch credential-state reader for the sidebar board.
+ * @param openSettings - open Settings → OpenCode Go for the setup guidance.
+ * @param placement - shared dock/floating state for the footer and overlay.
  */
 export function registerUsagePill(
   ctx: Context,
   settings: ConfigForm<OpencodeGoSettings>,
   selectAccount?: (ref: string) => Promise<boolean>,
   readers?: PageReaders,
-  openPage?: (tab?: PageTab) => void,
+  openPage?: (tab?: PageTab, accountRef?: string) => void | boolean,
   canOpenPage: () => boolean = () => false,
   readModels?: () => Promise<GoModelCatalog>,
   catalog?: SharedModelCatalog,
+  describeCredentials?: SidebarCredentialReader,
+  openSettings?: () => Promise<boolean>,
+  placement?: ReturnType<typeof createSidebarQuotaPlacement>,
 ): void {
   // DSH Go renders the Web half only inside islands for its native UI. The
   // native console owns quota/accounts/models there; keep the desktop pill and
@@ -459,13 +527,17 @@ export function registerUsagePill(
   ctx.inject(['remote.opencodeGoUsage'], ready => {
     let nativeSurface = false
     let disposeFooter: (() => void) | undefined
+    let disposeOverlay: (() => void) | undefined
     let disposePill: (() => void) | undefined
     const dropNativeSlots = (): void => {
       const footer = disposeFooter
+      const overlay = disposeOverlay
       const pill = disposePill
       disposeFooter = undefined
+      disposeOverlay = undefined
       disposePill = undefined
       footer?.()
+      overlay?.()
       pill?.()
     }
     const stopNativeWatch = watchDshGoIsland(() => { nativeSurface = true; dropNativeSlots() })
@@ -568,7 +640,11 @@ export function registerUsagePill(
       if (!result.ok) throw result.error
       return result.value
     }
-    const readAccountUsage = readers?.readAccountUsage ?? fallbackAccountUsage
+    // Resolve the reader at call time: the sidebar footer mounts before the
+    // analytics remote finishes injecting, so a captured fallback would keep its
+    // dialog permanently broken even after the real reader is available.
+    const readAccountUsage = (ref: string, force?: boolean): Promise<GoUsage> =>
+      (readers?.readAccountUsage ?? fallbackAccountUsage)(ref, force)
     const unavailableAnalytics = async (): Promise<AnalyticsReport> => {
       throw Object.assign(new Error('OpenCode Go analytics is unavailable in this session'), {
         code: 'opencode-go/analytics-unavailable', details: { reason: 'unavailable', retryable: false },
@@ -586,33 +662,63 @@ export function registerUsagePill(
         if (!snapshot.writable || !accountsOf(snapshot.value ?? {}).some(account => account.apiKeyEnv === ref)) return false
         return selectAccount ? selectAccount(ref).catch(() => false) : false
       },
-      readUsage: readers?.readUsage ?? fallbackUsage,
+      readUsage: (force?: boolean) => (readers?.readUsage ?? fallbackUsage)(force),
       readAccountUsage,
       ...(readModels ? { readModels } : {}),
       ...(catalog ? { catalog } : {}),
-      readAnalytics: readers?.readAnalytics ?? unavailableAnalytics,
-      exportAnalytics: readers?.exportAnalytics ?? unavailableExport,
+      readAnalytics: (query, signal) => (readers?.readAnalytics ?? unavailableAnalytics)(query, signal),
+      exportAnalytics: (query, signal) => (readers?.exportAnalytics ?? unavailableExport)(query, signal),
+      analyticsReady: readers?.analyticsReady,
       // The page may have been withdrawn since this face was built: report the
       // miss so the pill falls back to its own dialog instead of doing nothing.
       ...(openPage ? {
-        openUsagePage: (): boolean => {
+        openUsagePage: (accountRef?: string): boolean => {
           if (!canOpenPage()) return false
-          openPage('usage')
-          return true
+          return openPage('usage', accountRef) === true
         },
       } : {}),
       getLocale: () => ready.locale.getLocale().active,
       t: (key: string, params?: Record<string, unknown>) => translate(key as OpencodeGoKey, params),
     })
+    // Sidebar-only state stays out of the composer face: floating the board must
+    // never unmount or gate the input quota pill.
+    const sidebarProps = (): Omit<SidebarQuotaProps, 'wide' | 'surface'> => ({
+      ...usageProps(),
+      readAccountUsage,
+      activeConversation,
+      ...(describeCredentials ? { describeCredentials } : {}),
+      ...(openSettings ? { openSettings } : {}),
+      ...(placement ? { placement } : {}),
+    })
     ready.slots.inject('sidebar.footer.action', () => {
       if (nativeSurface) return () => {}
       const dispose = ready.slots.register({
         name: 'sidebar.footer.action', id: 'opencode-go-sidebar-quota', order: 1000,
-        inject: () => ({ ...usageProps(), readAccountUsage, activeConversation }),
+        inject: () => ({ ...sidebarProps(), surface: 'docked' as const }),
       }, SidebarQuota)
       if (nativeSurface) { dispose(); return () => {} }
       disposeFooter = dispose
       return () => { if (disposeFooter === dispose) disposeFooter = undefined; dispose() }
+    })
+    // The app frame's root overlay is additive and exists only when the host
+    // declares it. Its absence keeps the docked card and hides the float action.
+    ready.slots.inject(SHELL_OVERLAY_SLOT, () => {
+      if (nativeSurface) return () => {}
+      placement?.setOverlayReady(true)
+      const dispose = ready.slots.register({
+        name: SHELL_OVERLAY_SLOT, id: 'opencode-go-sidebar-quota-overlay', order: 1000,
+        inject: () => sidebarProps(),
+      }, SidebarQuotaOverlay)
+      let disposed = false
+      const teardown = (): void => {
+        if (disposed) return
+        disposed = true
+        if (disposeOverlay === teardown) disposeOverlay = undefined
+        placement?.setOverlayReady(false)
+        dispose()
+      }
+      disposeOverlay = teardown
+      return teardown
     })
     // The session id and the composer slot contract are already available at
     // registration; only the model-directory service is read from this scope.
