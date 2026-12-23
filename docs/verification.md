@@ -1,23 +1,21 @@
 # Verification
 
-This document summarizes the automated and manual verification gates for `dsh-opencode-go`. For the full command list and module breakdown, see [development](development.md).
+Run on Node.js 24.22.3+ with the repository dependencies installed (`npm ci`).
 
-## Automated verification pipeline (`npm run verify`)
-
-Every push and pull request runs the full acceptance pipeline on Ubuntu and Windows across Node `22.19.0` and Node `24`:
-
-| Gate | Command | Scope |
+| Check | Command | Scope |
 | --- | --- | --- |
-| TypeScript check | `npm run typecheck` | Separate Host (`tsconfig.host.json`) and Web Client (`tsconfig.client.json`) strict type checks |
-| Source hygiene | `npm run check:hygiene` | Asserts all tracked source files use UTF-8 without BOM, LF line endings, no trailing whitespace, and a single final newline |
-| Build parity | `npm run check:dist` | Rebuilds `lib/` in an isolated temporary directory and compares every emitted file byte-for-byte against the committed `lib/` directory |
-| Unit & integration tests | `npm test` | Full Vitest suite covering Host adapters, multi-account fallback & cooldowns, retry policies, Free channel transport, SOCKS5/HTTP proxy tunnels, pricing & quota estimation, CSV analytics, theme contrast (WCAG 1.4.11 3:1), and React client components |
-| Installed package smoke | `npm run verify:installed` | Loads the built package through Cordis's real package resolver in an isolated `DSH_HOME`, exercising dual route discovery, streaming inference, session/attribution headers, and clean plugin unload |
-| Release archive parity | `npm run check:pack` | Verifies the required file manifest and asserts that the tracked root `dsh-opencode-go-<version>.tgz` matches the workspace files byte-for-byte |
-| Strict pnpm install | `npm run check:install:pnpm` | Installs the packed tarball in an isolated pnpm 11.28.5 consumer with strict dependency build failures and no inherited build approvals, then executes the platform `@oven/bun-*` binary |
+| Typecheck | `npm run typecheck` | Host and client TypeScript (DSH 0.3.x types) |
+| Source hygiene | `npm run check:hygiene` | UTF-8, LF, final newline, trailing whitespace |
+| Build/type checks + full suite | `npm run test:ci` | `npm run compile`, public API type check, full Vitest suite |
+| Full verification | `npm run verify` | compile, typecheck, hygiene, full tests, built-artifact type checks, installed-package smoke, package check |
+| Release tarball | `npm run pack:release` | Rebuilds `lib/` and produces the single tracked root `dsh-opencode-go-0.13.0.tgz` |
+| Privacy Go service | `cd privacy-guard && gofmt -l . && go vet ./... && go test -race ./...` | Local privacy-guard daemon |
+| Opt-in real daemon integration | `PRIVACY_GUARD_TEST_BINARY=/tmp/privacy-guard-test npx vitest run tests/host/privacy-daemon.integration.spec.ts` | Masking/restoration against the compiled Go daemon (skipped without the binary) |
 
-## Isolation guarantees
+Verified on 0.13.0: `npm test` reports **1833 passed / 1 skipped** (56 files: 55 passed / 1 skipped; the skipped suite is the opt-in compiled-daemon privacy integration test).
 
-- **Zero external network access in tests**: `tests/setup.ts` assigns each test an isolated temporary `DSH_HOME`, supplies synthetic `/models` fixtures, permits only loopback (`127.0.0.1` / `[::1]`) and `.invalid` test endpoints, and blocks external network calls.
-- **No real credentials in automated tests**: All account, usage and analytics tests run against local loopback HTTP/SOCKS fixtures using synthetic keys.
-- **Host compatibility probe**: The CI workflow `.github/workflows/verify.yml` enforces the pinned `0.2.3-alpha.3` baseline on `core` and `install-pnpm`, and includes an advisory `compat-dsh-0-2-3-alpha` job that installs the packed tarball against the `0.2.3-alpha.3` host stack and runs `scripts/installed-smoke.mjs`.
+Coverage highlights for 0.13.0:
+
+- Upstream 0.7.6 host/client suites: account pool, session affinity, failover, WebSocket stability, catalog/pricing, DSH Go console/usage, analytics, appearance/settings UI.
+- Fork-specific suites: `tests/host/privacy*.spec.ts` (masking gate, token restoration, tool arguments, credential file, transport limits), `tests/shared/quota-plan.spec.ts` (burn-rate ordering and ledger), `tests/host/balance-rotation.spec.ts` (manager ordering, cooled-account exclusion, cooldown clearing), `tests/shared/official-display.spec.ts` and host adapter/catalog assertions, region classification and cooldown tests in `tests/host/accounts.spec.ts` / client fallback copy tests.
+- Removed stock features (Free route, subagent pool, autoSwitch/goPlan UI) are no longer covered because they were removed with upstream 0.7.6's rewrite.

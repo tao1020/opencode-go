@@ -5,9 +5,9 @@ Outbound masking for OpenCode Go model requests. Disabled by default.
 ## Scope: paid Go, Flash, chat-completions only
 
 Masking applies only when all three hold: the paid Go provider, model id
-`deepseek-v4.1-flash`, and protocol `openai-completions`. Every other Go model
-and the entire free route stay unprotected, even when `privacyEnabled` is true;
-there is no automatic switch. The gate uses the resolved provider id, model id,
+`deepseek-v4.1-flash`, and protocol `chat-completions`. Every other Go model
+stays unprotected, even when `privacyEnabled` is true; there is no automatic
+switch. (Upstream 0.7.6 removed the Free route, so it no longer exists.) The gate uses the resolved provider id, model id,
 and protocol, not a name match.
 
 ## Enabling and disabling
@@ -24,8 +24,10 @@ and macOS are supported; Windows tests are skipped explicitly.
 ## What this protects
 
 Only **detected textual secrets** in the **model-provider request body**.
-Before pi-ai sends a request, the adapter posts the serialized body to a local
-daemon and sends the daemon's masked payload instead. Detected textual secrets
+Before the OpenCode AI SDK sends the HTTP request, the request executor posts
+the serialized provider body to the local daemon and sends the daemon's masked
+payload instead. When protection applies, the request uses HTTP rather than
+WebSocket. Detected textual secrets
 are replaced; arbitrary or encoded secrets, secrets in opaque provider state,
 and image pixels can be missed.
 
@@ -137,7 +139,7 @@ without the environment variable:
 
 ```sh
 cd privacy-guard && go build -o /tmp/privacy-guard-mac-review .
-PRIVACY_GUARD_TEST_BINARY=/tmp/privacy-guard-mac-review npx vitest run tests/privacy-daemon.integration.spec.ts
+PRIVACY_GUARD_TEST_BINARY=/tmp/privacy-guard-mac-review npx vitest run tests/host/privacy-daemon.integration.spec.ts
 ```
 
 It starts the daemon on a free loopback port with a temporary 0600 key, uses

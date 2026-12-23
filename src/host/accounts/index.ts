@@ -1,0 +1,65 @@
+import type { Context } from '@deepseek-ai/cordis'
+import { TypertRemoteService, RemoteError } from '@deepseek-ai/dsh-typert-protocol'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import type { AccountCommand, GoSessionAccount, OpencodeGoConfig } from '../../shared/contracts.ts'
+import type { GoAccountHealth } from './health.ts'
+import { GoAccountManager, sessionStream, type GoAccountSettlement, type GoSessionRoute } from './sessions.ts'
+
+export { GoAccountManager, type GoAccountSettlement, type GoSessionRoute } from './sessions.ts'
+export type { AccountSettingsWriter } from './commands.ts'
+
+export interface GoAccountRouter {
+  readonly health: GoAccountHealth
+  capture(): number
+  session(sessionId: string, config: OpencodeGoConfig, options: GenerateOptions): GoSessionRoute
+  isSessionCurrent(sessionId: string, revision: number): boolean
+  settle(event: GoAccountSettlement): void
+}
+
+export function createGoAccountRouter(manager: GoAccountManager): GoAccountRouter {
+  return {
+    health: manager.health,
+    capture: () => manager.capture(),
+    session: (id, config, options) => {
+      if (!options.purpose) return manager.bindPoolSession(id, config)
+      // Auxiliary requests reuse an existing or persisted binding without creating a new one.
+      return manager.auxiliarySession(id, config)
+    },
+    isSessionCurrent: (id, revision) => manager.isSessionCurrent(id, revision),
+    settle: event => manager.settle(event),
+  }
+}
+
+export class GoAccountsService extends TypertRemoteService {
+  private readonly lifetime = new AbortController()
+  constructor(ctx: Context, private readonly options: { manager: GoAccountManager }) {
+    super(ctx, 'opencodeGoAccounts')
+    ctx.effect(() => () => this.lifetime.abort())
+  }
+
+  execute(command: AccountCommand) {
+    this.requireOwner()
+    return this.options.manager.execute(command)
+  }
+
+  readPool() {
+    this.requireOwner()
+    return this.options.manager.readPool()
+  }
+
+  followSession(sessionId: string, signal: AbortSignal): AsyncIterable<GoSessionAccount> {
+    this.requireOwner()
+    return sessionStream(this.options.manager, sessionId, AbortSignal.any([signal, this.lifetime.signal]))
+  }
+
+  selectSession(sessionId: string, ref: string): GoSessionAccount {
+    this.requireOwner()
+    return this.options.manager.selectSession(sessionId, ref)
+  }
+
+  private requireOwner(): void {
+    if (this.ctx.invocation?.peer.principal.kind !== 'owner') {
+      throw new RemoteError('gateway/bad-request', 'OpenCode Go account access requires the host owner', {})
+    }
+  }
+}

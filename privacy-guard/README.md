@@ -153,7 +153,7 @@ go build -o /tmp/privacy-guard-preview .
 在仓库根目录运行真实 daemon 联调。
 
 ```sh
-GUARD_DETECTOR=credentials PRIVACY_GUARD_TEST_BINARY=/tmp/privacy-guard-preview npm test -- tests/privacy-daemon.integration.spec.ts
+GUARD_DETECTOR=credentials PRIVACY_GUARD_TEST_BINARY=/tmp/privacy-guard-preview npm test -- tests/host/privacy-daemon.integration.spec.ts
 GUARD_DETECTOR=credentials python3 privacy-guard/integration/opencode_developer_flow.py /tmp/privacy-guard-preview
 ```
 

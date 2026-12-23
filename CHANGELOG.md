@@ -3,6 +3,30 @@
 本文件记录 dsh-opencode-go 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.13.0] - 2026-12-24
+
+### Changed
+
+- **合入上游 0.7.6 重写**（`upstream/main` `eac9d1d`，发布 tag `v0.7.6` `0137975`）：采用新的 `src/host`、`src/shared`、`src/client` 分层、DSH 0.3.x 基线（`engines.dsh >=0.3.0-rc.1 <0.4.0-0`、Node `^24.22.3 || >=26.13.1`）与 TypeScript 7 构建。上游重写删除旧 `src/*.ts` 架构文件，并在 harness 中引入宿主侧账号池、会话亲和缓存、账号负载/冷却/健康模型与新的请求执行器。
+- **按决定弃用上游 0.7.6 已移除的 0.6.2 stock 功能**，本版不再提供：Free 通道（`dsh-opencode-free`、`freeEnabled`/`freeBaseURL`、Bun worker 与 SOCKS5 隧道）、子智能体分配池（`autoAssignSubagents`/`excludeDefaultFromSubagentPool`/参与账号）、`autoSwitch` 开关（新上游始终在产生输出前按账号故障转移）、`goPlan` 与「满额预估请求数」UI、原生常驻额度条对齐等；这些旧配置字段仍由迁移逻辑清除。
+
+### Added (fork features ported onto upstream 0.7.6)
+
+- **官方风格模型显示**：`deepseek-v4.1-flash` / `deepseek-v4.1-flash-fast` 在模型目录、`listModels`、`resolveModel` 与选择器中显示 `DeepSeek-V4.1-Flash` / `DeepSeek-V4.1-Flash-Fast`，并带中性 `1214` 徽标（`src/shared/official-display.ts`）。
+- **本地隐私保护（默认关闭）**：保留 `privacyEnabled` / `privacyEndpoint` / `privacyKeyFile` / `privacyTimeoutMs` 配置、`src/host/privacy.ts`、`privacy-guard/` Go 服务与 `docs/privacy.md`。仅对 Go 的 `deepseek-v4.1-flash` `chat-completions` 请求，在新的请求执行器 HTTP body 边界调用本地 daemon 脱敏，并在流式文本/工具参数中恢复，保护路径强制走 HTTP（不走 WebSocket）。其他模型与协议不受保护。
+- **按额度燃烧速率的多账号轮询**：移植 `src/shared/quota-plan.ts`（`quotaReading` / `quotaBurnRate` / `planAccountOrder` / `QuotaLedger`）到新账号池：宿主 `GoUsageService` 的每次读数写入 ledger，新会话绑定时按 5 小时/每周/每月三窗口「剩余额度 ÷ 距重置时间」的最大速率选号，1.15× 领先阈值、任一窗口剩余 <5% 的账号排后，冷却账号不会被优先；新增 `balanceAccounts` 配置（默认 `false`）与「设置 → OpenCode Go → 账号池」开关。
+- **`REGION_RESTRICTED` 区域限制与冷却**：识别网关「model is hosted outside Europe and the United States…」400 文案，作为账号级 `region` 失败换号；`QUOTA` 与 `REGION_RESTRICTED` 冷却提升为 1 小时，凭据错误仍 5 分钟。补齐客户端回落提示、原生账号池冷却标签与池摘要文案。
+- **手动选号清除冷却**：会话 revision 前进（手动切换或故障转移成功）时清除对应账号冷却而不使凭据版本失效；`rotateAccountRefs` 辅助函数保留。
+
+### Fixed
+
+- 修复上游 0.7.6 客户端测试缺失的 `region` fallback 文案/原因（`accountFallbackRegion`、`poolRegion`、`accountPoolRegion`）。
+- 删除已随上游重写失效的 Free 路由隐私测试；所有保留路径的隐私行为测试均保留并通过。
+
+### Tests
+
+- `npm run verify`（typecheck、hygiene、test:built、installed smoke、check-pack）与 `npm run pack:release`（生成根目录 `dsh-opencode-go-0.13.0.tgz`）通过；`npm test`：1833 passed / 1 skipped（56 个测试文件：55 passed / 1 skipped，唯一 skipped 为需要编译 Go daemon 的 opt-in 集成测试）。
+
 ## [0.12.0] - 2026-12-10
 
 ### Added
