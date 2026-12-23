@@ -1,128 +1,125 @@
-# Development
+# 开发与维护
 
-The development and full-acceptance baseline is DSH `0.2.3-alpha.3`, Cordis `4.2.0-alpha.2` and Schemastery `3.20.0-alpha.2`. The published package requires DSH `>=0.2.3-alpha.3`, Cordis `~4.2.0-alpha.2`, `@deepseek-ai/dsh-brand >=0.2.3-alpha.3` and `@deepseek-ai/schemastery ~3.20.0-alpha.2` as Host-provided peer dependencies. Install the locked dependencies with `npm ci`.
+## 开发与验证
 
-## Commands
+本地开发和发布使用 [`.nvmrc`](../.nvmrc) 指定的 Node.js 26.15.1。在仓库根目录运行 `nvm install` 即可安装并切换版本。CI 在 Node.js 24.22.3 和 26.15.1 上验证构建、测试和插件安装。宿主代码以 Node.js 24 为编译目标，使用 `@types/node` 24.x。
 
-| Command | Purpose |
+开发依赖锁定 DSH `0.3.0-rc.4` 和 Cordis `4.2.1`。CI 分别在 DSH `0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.4` 上安装并验证打包产物。插件和这三版 DSH CLI 的 Node.js 运行要求一致，均为 `^24.22.3 || >=26.13.1`。
+
+类型检查、声明生成和源码检查均使用 TypeScript 7。`rolldown-plugin-dts` 通过 `tsgo` 生成声明，Rolldown 分别打包宿主和客户端的两个入口。`npm run check:types` 检查这两个入口的公开类型，`npm run check:hygiene` 通过 `typescript/sync` 和 `typescript/ast` 检查源码。
+
+```sh
+npm ci --strict-peer-deps
+npm run verify:built
+```
+
+`npm ci` 会自动生成 `lib/`，Git 忽略这个目录。`npm run verify:built` 复用刚生成的构建，执行类型检查、代码分层和双语词条等一致性检查、全量测试、插件加载验证和离线包比对。修改源码后运行 `npm run verify` 会先重新构建。
+
+根目录只保留当前版本的离线安装包。修改源码或其他随包发布的文件后，运行以下命令，连同源码一起提交更新的 `.tgz`。
+
+```sh
+npm run pack:release
+npm run check:pack
+```
+
+`check:pack` 会重新构建，核对安装包内的文件清单，并逐个比对文件内容。
+
+## 合并后复用验证结果
+
+PR 和手动触发的 Verify 都会运行完整测试矩阵和安装检查。PR 通过时，`verify-complete` 的步骤名会记录 PR 编号和实际测试的临时合并提交。
+
+推送到 `main` 后，Verify 会查找引入该提交的已合并 PR，核对最近一次对应的 Verify 运行、成功的汇总步骤、临时合并提交的两个父提交，以及它和主线提交的 Git 文件树。全部匹配时，主线跳过重复的矩阵和安装检查，在汇总中链接到原始运行。主线仍为该提交生成独立的 Verify 记录，供 Publish 校验。
+
+直接推送、缺少记录、文件树变化或 GitHub API 查询失败都会触发全量验证。需要主动重新验证时，可运行 `gh workflow run verify.yml --ref main`。手动运行不会替代 Publish 要求的主线推送记录。
+
+## 发布
+
+1. 同步更新 `package.json`、`package-lock.json`、`src/client/build-info.ts` 和中英文 README 中的版本号及安装包路径。已发布的版本请保留原有内容，使用新版本号打包。
+2. 运行 `npm run pack:release` 和 `npm run verify:built`，提交变更和新版离线包。通过 PR 合入 `main`，等待该提交的 Verify 全部通过。pnpm 和两版 DSH 直接安装仓库中的离线包。
+3. 在该提交上创建与版本一致的 `vX.Y.Z` 标签。先将同一份 `.tgz` 上传到 GitHub Release 草稿，再发布正式版本。Publish 会核对附件摘要和该提交在 `main` 上的 Verify 结果，然后将已验证的离线包发布到 npm。
+4. 如需重试，可重新运行 Publish，或执行 `gh workflow run publish.yml --ref vX.Y.Z`。已发布的版本仅在 npm 上的文件摘要一致时跳过。分支、预发布版本和缺少安装包的 Release 均无法发布。
+
+## 架构设计与工作原理
+
+<p align="center">
+  <img src="../assets/readme/architecture.svg" width="100%" alt="dsh-opencode-go 架构与出词前无感容灾流程图">
+</p>
+
+宿主和浏览器通过 DSH Typert RPC 通信。Web 用 `followSession` 订阅会话账号和切换提示，DSH Go 在宿主内监听同一份状态。目录和实时额度各有一份共享缓存。详见[会话和额度同步](state-sync.md)。
+
+**直接集成适配器的项目**可将原有的账号回调迁入 `OpencodeGoAdapterOptions.accountRouter`。路由器共用一个 `GoAccountHealth` 实例，在 `settle(event)` 中读取账号和可选的 `event.notice`。只用默认路由时可省略 `accountRouter`。模型目录的状态字段和网关探测结果都在返回值顶层。
+
+```text
+src/
+├── index.ts              宿主插件入口，装配服务和适配器
+├── host/
+│   ├── accounts/         账号命令、会话绑定、凭据健康状态和负载均衡
+│   ├── llm/              目录、推理参数、图片、容灾、传输、消息转换和历史回放
+│   ├── dsh-go/           DSH Go 手机端控制台和用量面板
+│   ├── config.ts         宿主设置与校验
+│   ├── migrations.ts     旧配置清理和网关地址迁移
+│   ├── route-sync.ts     凭据探测和模型路由热更新
+│   ├── usage.ts          实时额度
+│   ├── analytics.ts      历史用量读取与聚合
+│   ├── transport.ts      代理、响应体读取和错误诊断
+│   └── redaction.ts      凭据和网址脱敏
+├── shared/               跨端契约、设置范围、价格系数、格式化
+└── client/
+    ├── index.ts          浏览器入口，注册设置页与宿主界面组件
+    ├── remotes.ts        挂载远程服务、校验响应和订阅会话
+    ├── pages/            控制台导航、概览、用量和关于页面
+    ├── settings/         控制台和设置页共用的账号、模型、外观及高级设置
+    ├── models/           模型目录缓存
+    ├── usage/            实时额度缓存、用量胶囊、侧边栏额度卡和历史看板
+    ├── i18n/             中英文文案
+    ├── theme/            宿主主题订阅与配色
+    └── format.ts         日期和数值格式化
+```
+
+### 为什么需要 `x-opencode-session`？
+
+OpenCode Go 网关支持基于会话粘性的 Prompt Cache 复用。插件会将 DSH 对话 ID 规范化为稳定的 `x-opencode-session` 请求头：常见可打印 ASCII ID **原样透传**，仅当包含非常规字符或命中保留前缀时做 `sha256 + base64url` 单向散列（两种形式均不含对话正文），便于网关复用提示缓存。实际命中率与首字延迟取决于网关和模型。
+
+## 推理协议和 WebSocket 增量传输
+
+排查延迟时，在启动 DSH 前设置环境变量 `DSH_GO_TIMING=1`，查看宿主日志中的 `llm-opencode-go timing`。每次账号尝试记录模型、传输方式、连接复用、结果和各阶段相对起点的毫秒数。握手耗时为 `open - connect`，等待首帧为 `frame - wsSend`，HTTP 等待响应头为 `headers - httpSend`，首字为 `text`。未经过的阶段不记录。默认关闭，不记录请求正文、会话 ID、凭据或响应内容。明确的推理服务过载不会触发插件切号或 HTTP 重发。
+
+排查大请求时，`wsIncremental` 和 `wsFrameBytes` 分别表示 SDK 最后生成的 WebSocket 消息是否使用增量续接及其字节数。`wsSentBytes` 累计本次账号尝试中成功提交给 WebSocket 的字节数，包括重试，跳过发送的消息不计入。`httpBytes` 是最后一次交给 fetch 的请求体字节数。收到网关关闭码时记录 `wsCloseCode`；`wsFrames` 和 `wsLastEvent` 分别记录收到帧数与最后协议事件类型名；发生同协议全量自愈或 HTTP 回退时记录 `wsFallback`、`wsFullRetry` 与 `wsSticky`。这些字段不含正文或凭据，字节数不含协议开销，无法证明服务端已收到请求。
+
+本预览版锁定 `@opencode/ai@0.0.0-dev-1493`。插件从 Go 的 `/models` 读取协议、能力、价格、倍率和上下文上限。推理采用 Chat Completions、Responses、Anthropic Messages、Google Generate Content 或 Google Interactions。旧对话保留可读内容和可恢复的签名，无法恢复的私有字段会被忽略。已下线渠道的历史会话不会自动切换到付费 Go 请求。
+
+在桌面端 **高级设置 → 传输协议** 选择后点击 **保存**。选择 **放弃** 可撤销未保存的更改。DSH Go 原生设置使用同一项 `transport`。新安装和未设置此项的旧配置默认使用 `websocket`。已保存的 `http` 选择会保留。
+
+| 设置值 | 请求行为 |
 | --- | --- |
-| `npm run typecheck` | Check the host and browser TypeScript projects |
-| `npm run compile` | Rebuild the host bundle, browser factory and declarations in `lib/` |
-| `npm run check:dist` | Compare an independent rebuild with every shipped artifact |
-| `npm run pack:release` | Verify `check:dist`, remove stale root `dsh-opencode-go-*.tgz` archives, pack `dsh-opencode-go-<version>.tgz` at the repository root, and run `check:pack` |
-| `npm run check:pack` | Assert the npm tarball contains every required runtime, docs and notice file, and assert the single tracked root `dsh-opencode-go-<version>.tgz` matches the workspace byte-for-byte |
-| `npm run check:install:pnpm` | Install the real tarball in an isolated pnpm 11.28.5 consumer with strict build failures and no inherited approvals, then execute the selected Bun platform binary |
-| `npm run check:hygiene` | Check tracked source hygiene: UTF-8 without BOM, LF endings, no trailing whitespace, single final newline, and no tabs in `src/`/`scripts/` |
-| `npm test` | Run the Vitest suite |
-| `npm run test:ci` | Check artifacts, then run the Vitest suite |
-| `npm run verify:installed -- /path/to/consumer` | Exercise a built package through the consumer's real Cordis resolver; defaults to this checkout |
-| `npm run verify:headless -- /path/to/consumer` | Exercise a consumer containing the official DSH CLI and the installed plugin, with an isolated profile and loopback gateway |
-| `npm run verify` | Run type checks, source hygiene, artifact comparison, the complete Vitest suite and installed-package smoke |
+| `websocket`（默认） | 对有稳定会话 ID、使用官方 Go OpenAI 端点的 Responses 和 Chat Completions 模型优先使用 WebSocket，包括符合条件的 DeepSeek、GLM 和 Kimi。Messages、Gemini、自定义网关和无稳定会话 ID 的请求直接使用 HTTP。 |
+| `http` | 始终按目录声明的原生协议使用 HTTP SSE，每轮发送完整上下文。 |
 
-`test:ci` runs `check:dist` followed by `npm test`. `verify` runs `typecheck`, `check:hygiene`, `test:ci` and `verify:installed`. CI uses `npm ci --strict-peer-deps` and `npm run verify` on Linux and Windows with Node 22.19 and 24. The separate blocking `install-pnpm` job runs `check:install:pnpm` against the packed plugin to prevent the #87 build-approval regression. Inference smoke checks use synthetic credentials and a loopback gateway.
+WebSocket 使用 Responses 帧和 `store: false`。SDK 检查上下文前缀，匹配时用 `previous_response_id` 续接。编辑或压缩历史后，前缀不再匹配时会发送完整上下文。连接按会话、账号及凭据版本、模型、端点和代理隔离。握手上限为 15 秒，空闲或深度思考期间每 25 秒发送 WebSocket PING 保活并主动清理无响应的空闲死连接；使用满 45 分钟后在下次请求时轮换，空闲 10 分钟后释放。切换会话账号时会排空在途请求后再关闭旧连接，不中断正在生成的回复。HTTP、HTTPS 和 SOCKS5 代理与 HTTP 请求共用配置，代理失败不会改为直连。
 
-## Test suite
+当增量续接点失效（如 `previous_response_not_found`）且无输出或用量证据时，插件优先在 WebSocket 同协议内执行一次全量重放以保留前缀缓存；若握手失败、触发传输或容量限制（`1009`、单帧超过 32 MiB、`first_frame_timeout`、`websocket_connection_limit_reached`、`unsupported_*`）或同会话连续两次 WS 断连，插件会回退到模型原生 HTTP 协议并在会话空闲、压缩或切换账号/配置前保持 HTTP，避免来回切换破坏缓存。`response.created` 之后若收到无输出与用量证据的错误帧（如 503/400）会透出网关真实错误；模型已开始输出后断连则报 `STREAM_CLOSED` 并附关闭码，便于直接续写且不自动重发。仅在没有输出、工具调用和正用量时才允许换号。发送后状态不明时，插件停止自动重放，请先核对本轮是否已执行。取消请求会关闭相应连接。
 
-Vitest tests are organized by domain:
+插件在 SDK 计算增量后按 UTF-8 检查单条消息。超过 32 MiB 时，插件跳过本次 WebSocket 写入，改用 HTTP 发送完整上下文。实测 Go 的 WebSocket 网关还对同一连接的累计会话上下文设置了 32 MiB 上限，即使本轮只追加少量文字也可能超限。如果在收到任何响应之前，网关以 `1009` 关闭连接，插件会回退 HTTP 一次。收到响应后再断线不会自动重发。HTTP 回退不会建立 WebSocket 续接点，长会话后续仍可能需要全量上传。
 
-| Test file | Coverage |
-| --- | --- |
-| `plugin.spec.ts` | Cordis mounting/unloading, native SettingsForms/profile writes, hot configuration (`retryPolicy`, visibility, catalog badge reloads), RPC and public exports |
-| `accounts.spec.ts` | Account CRUD, 20-account cap, serial writes, failed-write cleanup, per-conversation main account (`readSession`/`selectSession`, revision fencing, binding a new balanced conversation), fallback/promotion (`quota`/`credential` promote the conversation's account, transient `rate-limit` borrows backup, balancing also allows promotion), stale calls, quota-aware rotation and per-failure cooldowns (`Retry-After`/15s for `RATE_LIMIT`, 1h for `QUOTA`/`REGION_RESTRICTED`, 5m for credential) |
-| `free.spec.ts` | Dual route lifecycle, public Bearer fallback, official-HTTPS-only saved-key binding, account retry and credential deadlines |
-| `free-channel.spec.ts`, `free-transport.spec.ts` | Free failure classification, Retry-After/backoff, cancellation, transport isolation, stream-budget-derived SOCKS relay idle limits and coexistence with Go |
-| `pricing.spec.ts` | Catalog tariff validation, TTL-keyed cache write pricing, recurring peak vs effective-date multiplier breakdown, transition boundary timestamps and Free-model eligibility |
-| `quota-estimate.spec.ts` | Per-plan request-budget estimation, active window bottleneck resolution, normalized quota multipliers and compact formatting |
-| `model-badge.spec.ts` | Host catalog badge (`LlmModelInfo.badge`, DSH 0.2.2+) resolution: free, off-peak and peak tones per plan, no badge for unpriced or Free-channel rows, and active-plan resolution |
-| `catalog.spec.ts` | Discovery, model limits/visibility, gateway price projection, dual directories, ETag/disk cache, endpoint isolation and bounded transport |
-| `config-validation.spec.ts` | Base-URL credential rejection with redacted diagnostics, proxy userinfo acceptance, thinking-budget and `retryPolicy` schema bounds |
-| `socks-tunnel.spec.ts` | Loopback SOCKS relay: allowed-target enforcement, authentication, stream-budget-derived idle budget, idle teardown/reset and IPv4/IPv6 normalisation |
-| `theme.client.spec.ts`, `appearance-theme.spec.ts` | Native/Classic token resolution, neutral Host-token fallbacks, host font inheritance, WCAG 1.4.11 3:1 control boundaries and `--go-track` quota bar contrast |
-| `sidebar-page.client.spec.tsx`, `sidebar-page-registration.client.spec.tsx` | Opt-in 7-tab console page (`sidebar.panellist` + `main`), dynamic pair registration, staged-only save bar, immediate provider failure alerts and locale copy |
-| `settings-nav-icon.client.spec.tsx`, `icon.client.spec.tsx` | `GO_ROW_GEOMETRY` hand-drawn `go` mark, DSH 0.2.2+ `settings.section.icon` seat, older-host CSS-mask DOM fallback, and the SVG package icon pinned to the same geometry and palette |
-| `model-label.client.spec.tsx` | Composer `conversation.input.model.label` slot registration at yielding priority `137` (with collision backoff and warning), single-slot election against the real `SlotCore`, catalog-badge parity with the plugin's own label, reproduction of another provider's catalog badge in the host order (a malformed badge never throws), the published badge shown until the live catalog answers, shared catalog RPC deduplication, live peak transition clock and immediate slot disposal when `showModelMultiplier` is turned off |
-| `adapter.spec.ts` | Requests, capacity limits, `providerRetryPolicy`, session/attribution headers, immutable request snapshots, cancellation, timeouts, and catalog badge publication (`listModels`) with its tariff-window reload clock |
-| `protocols.spec.ts` | Reasoning levels, protocol overrides, OpenAI/Anthropic/Google serialization and signed Google parts |
-| `conversion.spec.ts` | Independent tool messages, replay signatures, context conversion, durable image offload, per-request budgets and stream contracts |
-| `usage.spec.ts`, `usage.client.spec.tsx` | Official quota reads, current-account selection, 5 input pill styles + border toggle, active-model remaining call estimates, fallback notices and accessibility |
-| `analytics.spec.ts`, `analytics.client.spec.tsx` | Official daily CSV parsing/aggregation, UTC ranges (including UTC Today), provider/model grouping, account isolation, 30s cache, charts and CSV export |
-| `transport.spec.ts` | Bounded JSON/gzip, classified/redacted HTTP errors, real CONNECT/SOCKS5 proxies (including IPv6-literal proxy addresses) and SDK bridge matching |
-| `settings.client.spec.tsx`, `accounts-models.client.spec.tsx` | Page configuration, single-save-gesture immediate vs staged writes, batch model switches, per-account plan selection, live model multipliers and drag/keyboard ordering |
+插件保留历史图片。图片以 Base64 内嵌时，体积通常增加约三分之一。实测 Go 的 `deepseek-v4.1-flash` 每次请求最多接受 999 张图片，HTTP 网关报告请求体上限为 64 MiB。不同模型或网关的限制可能变化。遇到 HTTP 413 或图片数量超限时，请减少附件、缩小图片或压缩会话后重试。
 
-All test imports target current modules directly. `tests/setup.ts` gives each test a temporary `DSH_HOME`, provides synthetic `/models` entries, allows loopback HTTP fixtures and explicit `.invalid` destinations, and rejects external network requests.
+运行 `npm test -- tests/host/websocket.spec.ts --reporter=verbose` 可在本地复现三轮传输对比。测试只统计模拟网关收到的 JSON 请求体字节数，不含传输头、TLS 或压缩开销。它不衡量真实网关的首字延迟，也不会消耗 Go 额度。
 
-## Modules
+在本版测试中，初始用户消息为 16 KiB 的 ASCII 文本。HTTP SSE 三轮请求体依次为 16,618、16,820 和 17,022 字节。WebSocket 三轮依次为 16,629、283 和 283 字节。一次握手后复用两次，共两次增量上传，未发生回退或重复请求。
 
-| Domain | Modules |
-| --- | --- |
-| Host composition and settings | `index.ts`, `config.ts` |
-| Inference and model discovery | `adapter.ts`, `catalog.ts`, `conversion.ts`, `google.ts`, `sdk-types.ts` |
-| Pricing and quota estimation | `pricing.ts`, `quota-estimate.ts` |
-| Account commands and official quota | `accounts.ts` |
-| Official daily CSV history and aggregation | `analytics.ts` |
-| Free backoff, error classification and transport | `free-channel.ts`, `free-policy.ts`, `free-transport.ts`, `free-http-worker.ts`, `socks-tunnel.ts` |
-| Browser-safe configuration and RPC contracts | `contracts.ts` |
-| HTTP, proxy transport and redacted errors | `transport.ts` |
-| Browser registration and state | `client/index.ts`, `client/controller.ts`, `client/host-slots.ts`, `client/model-catalog-store.ts`, `client/quota-badge.ts`, `client/sidebar-quota-placement.ts`, `client/settings-navigation.ts`, `client/pages/nav.ts` |
-| Sidebar console page (7 tabs) | `client/pages/Page.tsx`, `client/pages/OverviewPage.tsx`, `client/pages/UsagePage.tsx`, `client/pages/AccountsPage.tsx`, `client/pages/ModelsPage.tsx`, `client/pages/AppearancePage.tsx`, `client/pages/AdvancedPage.tsx`, `client/pages/AboutPage.tsx`, `client/pages/types.ts`, `client/GoMark.tsx`, `client/build-info.ts` |
-| UI and presentation | `client/Section.tsx`, `client/UsagePill.tsx`, `client/SidebarQuota.tsx`, `client/SidebarFloatingFrame.tsx`, `client/usage-shared.tsx`, `client/ModelLabel.tsx`, `client/AnalyticsDialog.tsx`, `client/settings-nav-icon.tsx`, `client/settings-models-entry.tsx`, `client/presentation.ts` |
+## 图片处理
 
-### Settings save model
+WebSocket 和 HTTP 都会自动处理用户附件和工具返回的图片，旧会话也适用。插件保留 DSH 中的原附件和会话记录，仅调整模型收到的内容。
 
-The settings UI uses a single Save gesture: only the **Advanced settings** tab stages a draft behind Save/Discard. Every other control writes immediately through `scope.set`/`unset`.
+- **单图处理**采用 [OpenCode 的 Photon 编码策略](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/image/photon-normalize.ts)。宽高各不超过 2000 像素，单图 Base64 不超过 5 MiB。符合限制的大幅不透明 PNG 会尝试转成较小的 JPEG。超限时按比例缩放，透明图优先使用 PNG。压缩可能影响小字和细线。
+- **历史图片预算**按顺序累计每次出现的内嵌图片。WebSocket 超过 25 MiB 时回落至 15 MiB 以内，HTTP 超过 50 MiB 时回落至 30 MiB 以内。预留空间用于文字、工具定义和协议字段。插件从最旧的图片开始用文字提示替换，回退到 HTTP 时从原历史按 HTTP 预算重新选择图片。模型无法直接看到已省略的图片，必要时可用工具重新读取或请用户重新提供。
+- **超限恢复**仅在网关明确拒绝图片数量或请求体大小、尚无输出和正用量时缩减图片重试，最多四次。回退到 HTTP 后，本次请求的缩减重试继续走 HTTP。诊断日志中的 `imageRecoveries` 记录恢复次数。
+- **限制复用**仅在协议、模型和端点相同时复用网关明确给出的整次请求图片数量上限。针对新增图片、单条消息或单轮对话的限制只用于本次重试。只有缩减后仍带图且重试成功，才会在当前会话的对应路由保存推测的数量限制和字节预算，会话压缩后清除。
 
-| Surface | Fields |
-| --- | --- |
-| Writes on change (no Save) | `enabled`, `sidebarEntry`, `freeEnabled`, `usageDisplay`, `appearanceTheme`, `showSidebarQuota`, `showModelMultiplier`, `usagePillStyle` (`badge`, `concentric`, `fill`, `bars`, `rings`; legacy `plain` migrates to `badge` + `usagePillBorder: false`), `usagePillBorder`, `goPlan`, `modelVisibility`, `modelLimits`, every account action |
-| Staged until Advanced Save | `baseURL`, `freeBaseURL`, `proxyURL`, `refreshMinutes`, `streamIdleTimeoutMs`, `requestPreparationTimeoutMs`, `requestTimeoutMs`, `retryPolicy` (`retryMode`, `retryMaxRetries`, `retryMaxDelayMs`), `maxImages`, `maxRequestImageBytes`, `requestImagePixelBudget`, `requestImageMaxBytes` |
+## 模型价格系数
 
-### Account fallback and cooldowns
+所有模型统一按 1,000 个输入、44,000 个缓存读取和 450 个输出 Token 加权。插件按 45,000 个输入上下文 Token 选择阶梯单价。缓存读取单价缺失或为零时，使用输入单价。
 
-The adapter snapshots the conversation's main account before dispatch and tries it first. The manager's session table is the single source of truth: the host's account service remembers each conversation's main account and bumps its revision on every manual pick and every promoted failure. A newer revision clears that account's rejection, so the first request after a switch retries the chosen account immediately instead of routing around it.
+加权费用等于网关公布的 Go 基准月额度（`go.monthly_usage.go`）的 1/50,000 时，系数为 `1.00×`。插件再叠加当前生效的 `cost.multipliers`。例如，平时为 `0.30×` 的模型在双倍高峰时段显示 `0.60×`，并以警示色标出。切换账号不会改变系数。
 
-Profile edits use a serial queue. Eligible failures before output or positive token usage scan the saved order from the first entry, skipping already-tried and cooled-down accounts when another candidate is available. Session revisions fence outcomes from before a manual account switch. Balancing binds a new conversation to its first account (`bindSessionAccount`), so later turns reuse that account's prompt cache; a cooling main account is skipped for that request only and keeps its binding. Promotion moves only the conversation that failed — new conversations still start from the saved order's first account.
-
-- **`QUOTA` / `REGION_RESTRICTED`**: cools down the account for an hour (`UNAVAILABLE_KEY_TTL_MS`), so a month-long quota or a model outside the account's privacy region is not retried every few minutes; the serving backup becomes the conversation's main account when `autoSwitch` or `balanceAccounts` is enabled.
-- **`AUTH` / `INVALID_CREDENTIAL`**: cools down the rejected key for 5 minutes (`REJECTED_KEY_TTL_MS`) and promotes the serving backup in the same way.
-- **`RATE_LIMIT` (transient HTTP 429)**: cools down the key for upstream `providerRetryAfterMs` (defaulting to 15 seconds, bounded to `[1s, 5m]`) and borrows the backup account without rewriting the saved account order or the conversation's main account.
-- **Explicit choices**: the composer's account pill calls `selectSession`, which bumps that conversation's revision so the next turn retries the chosen account instead of routing around it. Re-keying an account (`replace-key`) clears the new credential's rejection when the plugin hears `credentials/reference-updated`.
-
-### Quota-aware rotation
-
-Balancing picks the starting account of a new conversation (one the host has not bound yet) by the monthly allowance each account still holds (`src/quota-plan.ts`):
-
-- Allowance that refills within `QUOTA_EXPIRING_WEEK_MS` (7 days) while more than `QUOTA_EXPIRING_WEEK_SHARE` (15%) remains, or within `QUOTA_EXPIRING_SOON_MS` (3 days) while at least `QUOTA_EXPIRING_SOON_SHARE` (10%) remains, is spent first — soonest refill first; otherwise the fullest account leads.
-- The rotation's own pick is kept unless the leader is at least `QUOTA_MARGIN` (30 percentage points) fuller, or the leader is about to lose its allowance, so near-equal accounts keep alternating and deep conversations keep their prompt cache.
-- Accounts below `QUOTA_LOW` (5%) sink behind the others; when every account is that empty the plain rotation stands.
-- `QuotaLedger` keeps the latest reading per account from every usage read (including the pill and console) and refreshes missing readings in the background at most once per `QUOTA_REFRESH_MS` (5 minutes). Routing never waits for a fetch: readings older than `QUOTA_FRESH_MS` (15 minutes), failed or partial sets fall back to plain rotation.
-
-## Distribution and publishing
-
-The `.` and `./client` exports point to the built host entry (`lib/index.js`) and browser factory (`lib/client.js`). Free declares official `@oven/bun-*` platform packages directly as optional dependencies pinned to `1.4.4`, so installing the runtime requires no `postinstall` build script or approval.
-
-### Single tracked release tarball rule
-
-Alongside npm releases (`npm publish`), the repository synchronously tracks **exactly one** prebuilt tarball at the repository root: `dsh-opencode-go-<version>.tgz` (matching `package.json`'s `version`) so users in desktop shells or offline environments can install any commit/release directly from a local `.tgz` file.
-
-- `.gitignore` keeps `*.tgz` ignored globally except `!/dsh-opencode-go-*.tgz`, and `.gitattributes` marks `*.tgz binary`.
-- Whenever a version is bumped (`package.json` and `src/client/build-info.ts`) or any packed file (`src/` → `lib/`, `README*.md`, `docs/*.md`, `CHANGELOG.md`, etc.) changes, run `npm run compile` and then `npm run pack:release`. `pack:release` deletes any previous `dsh-opencode-go-*.tgz` in the root, packs the new `dsh-opencode-go-<version>.tgz`, and runs `check:pack` to verify byte-for-byte parity with the workspace.
-
-The tarball ships `scripts/licenses/pi-1.5.0-LICENSE` next to `lib/vendor-licenses.txt` so the reference in `THIRD_PARTY_NOTICES.md` resolves inside the installed package. `CHANGELOG.md` and `SECURITY.md` are part of the tarball as well, so release notes and the security policy install with the package. The current release line is `0.10.0`: it merges upstream 0.5.3 plus the follow-up session-isolation fix (pending fallbacks survive other sessions being removed, and a reused session ID never inherits an old outcome) on top of the fork's multi-account request balancing with quota-aware rotation, region-aware cooldowns and its local privacy guard. `npm run check:hygiene` runs inside `verify`, so CI enforces source hygiene without a separate workflow step.
-
-## Package icon
-
-`package.json` → `icon` points at `assets/icon.svg`, the only icon the package ships. The Host reads that field as a package-relative SVG, PNG, JPEG or WebP file of at most 256 KiB and hands the plugin manager a base64 data URL, which it renders through `<img>` inside a frame the Host draws itself (36×36 in a package card and 30×30 in a package row on DSH 0.2.2).
-
-- An image inherits neither `currentColor` nor the Host theme, so every colour in the file is baked in. The drawing maps the sidebar mark's 24-unit canvas (`GO_ROW_GEOMETRY` in `client/GoMark.tsx`) directly to the 36-unit box (`scale(1.5)`) so it relies on the Host's frame padding instead of double-shrinking, styled after the Host's built-in plugin artwork: one blue gradient (`#69B9FF → #324DE2`) for the `g` outline and the hollow stone, a green-to-teal gradient (`#45E7A4 → #05909D`) for the filled stone, and slightly heavier strokes (`2.3` / `2.15`) than the 16px row icon.
-- `tests/icon.client.spec.tsx` pins the file to that geometry and palette, so moving `GO_ROW_GEOMETRY` means editing `assets/icon.svg` in the same change. `check:pack` requires the manifest `icon` path to be one of the required packed files.
-
-## Upstream dependency workarounds
-
-### SOCKS5 proxies on IPv6 literals
-
-`ProxyTransport` builds its SOCKS5 route on `undici`'s `Socks5ProxyAgent`, which in every published line as of `7.30.2` and `8.13.1` forwards the proxy URL's bracketed IPv6 hostname (`[2001:db8::1]`) to `net.connect`. The resolver rejects that name on Linux and macOS, so every Go request failed with `network error (ENOTFOUND)` (#121). The plugin strips the brackets in its own connector, `bareHostConnector` in `src/transport.ts`; the Free route was never affected because `src/free-socks-tunnel.ts` dials the proxy itself.
-
-The complete fix is upstream: [nodejs/undici#6243](https://github.com/nodejs/undici/pull/6243) (merged 2026-11-22) handles bracketed proxy and target hosts. No release contained it when 0.5.1 shipped, so this workaround carries the release.
-
-- **Follow-up once a released `undici` includes the fix:** raise the exact `undici` pin in `package.json` (the plugin loads the copy installed for its own pin, not the Host's), delete `bareHostConnector` and its unit test, and keep the IPv6-literal proxy tests as the regression guard. If that means the 8.x line, check the dispatcher against Node 22.19's bundled `fetch` first; CI covers both Node lines.
-- **Still broken until then:** on the Go route through a SOCKS5 proxy, a gateway whose `baseURL` host is an IPv6 literal (`http://[::1]:8080/v1`) is sent to the proxy as a domain name and fails on every platform (`UND_ERR_SOCKS5_REPLY_*`). Users can point `baseURL` at a hostname or an IPv4 address, or use the Free route.
+输入栏弹层显示官方 5 小时、每周和每月额度的使用百分比与重置时间。

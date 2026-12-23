@@ -1,0 +1,317 @@
+import { LlmError, attributionHeaders, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { deadline, idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
+import { DEFAULT_REQUEST_PREPARATION_TIMEOUT_MS, PROVIDER_ID, type OpencodeGoConfig } from '../../shared/contracts.ts'
+import type { DirectoryModel } from './directory.ts'
+import { waitWithSignal, type ProxyTransport } from '../transport.ts'
+import { toContext, toStreamChunks } from './conversion.ts'
+import { ImageProcessor } from './image-processor.ts'
+import { ImageLimits } from './image-limits.ts'
+import { imageContextForRequest, type OpencodeGoImageAccess } from './images.ts'
+import { ambiguousDelivery, Inference, initialTransport, TransportTiming, type SocketSettings } from './inference.ts'
+import { contextBudget } from './replay.ts'
+import { createMaskState, restoreChunks, type MaskState, type PrivacyMaskClient, type PrivacyMaskMeta } from '../privacy.ts'
+
+const CONTEXT_MARGIN = 4_096
+const TITLE_OUTPUT_RESERVE = 1024
+const RESPONSES_MIN_OUTPUT_TOKENS = 16
+
+function titleEffort(model: DirectoryModel): string | undefined {
+  if (model.disableThinking) return 'off'
+  const levels = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+  return levels.find(level => model.efforts.includes(level)) ?? model.efforts[0]
+}
+
+export function observe(observer: (() => void) | undefined): void {
+  if (observer === undefined) return
+  try { observer() } catch {}
+}
+
+export interface OpencodeGoRequestExecutorOptions {
+  sockets?: SocketSettings
+  resolveApiKey: (config: OpencodeGoConfig, signal?: AbortSignal) => Promise<string | undefined>
+  imageAccess?: OpencodeGoImageAccess
+  onTiming?: (record: string) => void
+  onReplayDegrade?: (reason: string) => void
+  /**
+   * Outbound mask client. Required when `privacyEnabled` is set: the adapter
+   * refuses to send an unmasked payload rather than falling back silently.
+   */
+  privacy?: PrivacyMaskClient
+  /** Observe advisory privacy facts such as uninspected media; never blocks. */
+  onPrivacyWarning?: (reason: string) => void
+}
+
+async function maskRequestInit(
+  init: RequestInit | undefined,
+  client: PrivacyMaskClient,
+  state: MaskState,
+  meta: PrivacyMaskMeta,
+  signal: AbortSignal,
+  warn?: (reason: string) => void,
+): Promise<RequestInit> {
+  const raw = init?.body
+  if (raw === undefined || raw === null) {
+    throw LlmError.fromFailure({ message: 'privacy cannot mask an empty request body', code: 'PRIVACY_UNAVAILABLE' })
+  }
+  let text: string
+  if (typeof raw === 'string') text = raw
+  else if (raw instanceof ArrayBuffer) text = Buffer.from(raw).toString('utf8')
+  else if (ArrayBuffer.isView(raw)) text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8')
+  else throw LlmError.fromFailure({ message: 'privacy cannot mask this request body', code: 'PRIVACY_UNAVAILABLE' })
+  let payload: unknown
+  try { payload = JSON.parse(text) } catch {
+    throw LlmError.fromFailure({ message: 'privacy received a non-JSON request body', code: 'PRIVACY_UNAVAILABLE' })
+  }
+  const result = await client.mask(payload, meta, signal)
+  if (result.uninspectedMedia) warn?.('uninspected-media')
+  state.publish(result.mappings)
+  const headers = new Headers(init?.headers)
+  headers.delete('content-length')
+  return { ...init, body: JSON.stringify(result.payload), headers }
+}
+
+interface OpencodeGoRequestSnapshot {
+  config: OpencodeGoConfig
+  model: DirectoryModel
+  credentialVersion: number
+  sessionId: string
+  checkApiKey: (key: string) => void
+  beforeSend: () => void
+}
+
+export class OpencodeGoRequestExecutor {
+  readonly inference: Inference
+  readonly imageLimits = new ImageLimits()
+  private readonly processor = new ImageProcessor()
+
+  constructor(
+    private readonly options: OpencodeGoRequestExecutorOptions,
+    private readonly transport: ProxyTransport,
+  ) {
+    this.inference = new Inference(transport, options.sockets)
+  }
+
+  async dispose(): Promise<void> { await Promise.all([this.inference.dispose(), this.processor.dispose()]) }
+
+  async *stream(options: GenerateOptions, snapshot: OpencodeGoRequestSnapshot): AsyncIterable<StreamChunk> {
+    const { config, model, sessionId } = snapshot
+    // Protection applies to exactly one route: paid Go Flash on the OpenAI
+    // chat-completions protocol. Every other model stays unprotected.
+    const privacyCandidate = String(options.provider) === PROVIDER_ID && model.id === 'deepseek-v4.1-flash'
+    const privacyRoute = privacyCandidate && model.api === 'chat-completions'
+    const privacyEnabled = config.privacyEnabled === true
+    if (privacyEnabled && privacyCandidate && !privacyRoute) {
+      throw LlmError.fromFailure({ message: 'llm-opencode-go: privacy is enabled but the Flash model uses an unsupported protocol', code: 'PRIVACY_UNSUPPORTED_PROTOCOL' })
+    }
+    if (privacyEnabled && privacyRoute && this.options.privacy === undefined) {
+      throw LlmError.fromFailure({ message: 'llm-opencode-go: privacy is enabled but no mask client is configured', code: 'PRIVACY_SERVICE_UNAVAILABLE' })
+    }
+    const privacy = privacyEnabled && privacyRoute ? this.options.privacy : undefined
+    const maskState = privacy === undefined ? undefined : createMaskState()
+    let maskFailure: unknown
+    const title = options.purpose === 'session-title'
+    const thinkingBudget = title ? model.titleThinkingBudget : undefined
+    const requested = options.maxTokens ?? (title ? TITLE_OUTPUT_RESERVE + (thinkingBudget ?? 0) : undefined)
+    const effort = options.reasoningEffort ?? (title ? titleEffort(model) : undefined)
+    if (options.reasoningEffort !== undefined && !model.efforts.includes(options.reasoningEffort)) {
+      throw new LlmError(`opencode-go model "${model.id}" does not support reasoning effort "${effort}"`, 'UNSUPPORTED_REASONING_EFFORT')
+    }
+
+    const budget = contextBudget(options)
+    const reservedMaxTokens = requested === undefined ? undefined : Math.min(requested, model.maxTokens)
+    let transport = initialTransport(config, model, Boolean(options.sessionId?.trim() && !options.purpose))
+    // Masking wraps the HTTP request body; never replay it over WebSocket.
+    if (privacy !== undefined) transport = 'http'
+    let stickyReason: string | undefined
+    if (transport === 'websocket') {
+      stickyReason = this.inference.stickyFallback(sessionId, config, model)
+      if (stickyReason !== undefined) transport = 'http'
+    }
+    if (transport === 'websocket' && model.api === 'chat-completions'
+      && (reservedMaxTokens !== undefined && reservedMaxTokens < RESPONSES_MIN_OUTPUT_TOKENS
+        || model.reasoningToggle && effort === 'off'
+        || Boolean(options.stop?.length))) {
+      transport = 'http'
+    }
+    const usesResponses = transport === 'websocket' || model.api === 'responses' || model.api === 'compatible-responses'
+    const minRoom = usesResponses ? Math.min(RESPONSES_MIN_OUTPUT_TOKENS, model.maxTokens) : 1
+    const room = Math.max(minRoom, model.contextWindow - budget.tokens - CONTEXT_MARGIN)
+    const maxTokens = Math.min(reservedMaxTokens ?? model.maxTokens, room)
+    if (usesResponses && maxTokens < RESPONSES_MIN_OUTPUT_TOKENS) {
+      throw new LlmError(
+        title ? 'OpenAI Responses needs a title output budget of at least 16 tokens'
+          : 'OpenAI Responses needs an output budget of at least 16 tokens',
+        'INVALID_REQUEST',
+      )
+    }
+    if (title && thinkingBudget !== undefined && maxTokens < thinkingBudget + TITLE_OUTPUT_RESERVE) {
+      throw new LlmError('Insufficient title output budget for mandatory thinking', 'INVALID_REQUEST')
+    }
+    const consumer = new AbortController()
+    const upstream = options.signal === undefined
+      ? consumer.signal
+      : AbortSignal.any([options.signal, consumer.signal])
+    using watchdog = idleWatchdog(upstream, config.streamIdleTimeoutMs, 'LLM_STREAM_IDLE_TIMEOUT')
+    using preparation = deadline(watchdog.signal, config.requestPreparationTimeoutMs ?? DEFAULT_REQUEST_PREPARATION_TIMEOUT_MS, 'LLM_PREPARATION_TIMEOUT')
+    const timing = this.options.onTiming ? new TransportTiming() : undefined
+    if (timing && stickyReason !== undefined) {
+      timing.wsSticky = true
+      timing.wsFallback = stickyReason
+    }
+    let outcome = 'interrupted'
+    let timedOutOutcome = false
+    const delivery = { pending: false, outputStarted: false }
+    let sendRejection: { error: unknown } | undefined
+
+    try {
+      const apiKey = await waitWithSignal(
+        () => this.options.resolveApiKey(config, preparation.signal), preparation.signal,
+      )
+      if (!apiKey) throw new LlmError('llm-opencode-go: no credential resolved for the route', 'MISSING_CREDENTIAL')
+      snapshot.checkApiKey(apiKey)
+      const limits = this.imageLimits.forRequest(sessionId, model, transport)
+      const imageRequest = imageContextForRequest(options.messages, model, this.processor, limits, this.options.imageAccess)
+      const onReplayDegrade = this.options.onReplayDegrade === undefined ? undefined
+        : (reason: string): void => { observe(() => this.options.onReplayDegrade?.(reason)) }
+      const context = await waitWithSignal(() => toContext({ ...options, signal: preparation.signal },
+        model.api, imageRequest, onReplayDegrade), preparation.signal)
+      preparation[Symbol.dispose]()
+      watchdog.signal.throwIfAborted()
+      const diagnostics = {
+        provider: String(options.provider), model: model.id, apiKey, proxyURL: config.proxyURL,
+        contextWindow: model.contextWindow, maxTokens, estimatedContextTokens: budget.tokens,
+        reservedMaxTokens,
+        inputChars: budget.chars, signal: watchdog.signal,
+      }
+      const fetch = this.transport.forProxy(config.proxyURL) ?? globalThis.fetch
+      const beforeSend = (): void => {
+        try { snapshot.beforeSend() } catch (error) {
+          sendRejection = { error }
+          throw error
+        }
+      }
+      const events = this.inference.stream({
+        timing, config, model, apiKey, credentialVersion: snapshot.credentialVersion,
+        context,
+        budget: { contextWindow: model.contextWindow, reservedMaxTokens, estimatedContextTokens: budget.tokens },
+        delivery, effort, thinkingBudget, signal: watchdog.signal, beforeSend,
+        transport,
+        projectImages: imageRequest && (async (protocol, failure) => {
+          const sent = imageRequest.sent
+          if (imageRequest.limits?.transport !== protocol) {
+            imageRequest.limits = this.imageLimits.forRequest(sessionId, model, protocol)
+          }
+          if (failure && (!sent || !imageRequest.limits.recover(failure, sent))) return
+          const next = await toContext({ ...options, signal: watchdog.signal }, model.api, imageRequest, onReplayDegrade)
+          if (failure && sent && imageRequest.sent!.count >= sent.count) return
+          return next
+        }),
+        maxTokens,
+        sessionId,
+        headers: { ...attributionHeaders(), 'x-opencode-session': sessionId },
+        temperature: options.temperature, stop: options.stop,
+        fetch: async (input, init) => {
+          let nextInit = init
+          if (privacy !== undefined && maskState !== undefined) {
+            try {
+              nextInit = await maskRequestInit(init, privacy, maskState, {
+                provider: String(options.provider), model: model.id, sessionId,
+              }, watchdog.signal, this.options.onPrivacyWarning)
+            } catch (error) {
+              maskFailure = error
+              throw error
+            }
+          }
+          beforeSend()
+          if (timing) {
+            const body = nextInit?.body
+            if (typeof body === 'string') timing.httpBytes = Buffer.byteLength(body)
+            else if (ArrayBuffer.isView(body) || body instanceof ArrayBuffer) timing.httpBytes = body.byteLength
+          }
+          timing?.mark('httpSend')
+          const response = fetch(input, nextInit)
+          return timing ? response.then(value => { timing.mark('headers'); return value }) : response
+        },
+      })
+      const converted = toStreamChunks(events, model.api, diagnostics)
+      const iterator = (maskState === undefined ? converted : restoreChunks(converted, maskState, () => maskFailure))[Symbol.asyncIterator]()
+      let exhausted = false
+      try {
+        while (true) {
+          const result = await waitWithSignal(() => watchdog.next(iterator), watchdog.signal)
+          if (sendRejection) throw sendRejection.error
+          if (timeoutOf(watchdog.signal, 'LLM_REQUEST_TIMEOUT')) throw new LlmError('opencode-go whole request timeout', 'TIMEOUT')
+          if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
+            throw new LlmError('opencode-go stream idle timeout', 'TIMEOUT')
+          }
+          if (result.done) {
+            exhausted = true
+            return
+          }
+          const chunk = result.value
+          if (chunk.type === 'text-delta' && chunk.text) timing?.mark('text')
+          if (chunk.type === 'finish') {
+            const { kind } = chunk.reason
+            outcome = kind === 'error' ? chunk.reason.failure.code : kind
+            // A successful text-only retry tells us nothing about which images would fit.
+            if (imageRequest?.sent?.count && (kind === 'stop' || kind === 'tool-calls' || kind === 'max-tokens')) {
+              imageRequest.limits?.commit()
+            }
+          }
+          yield chunk
+        }
+      } finally {
+        if (!exhausted) {
+          consumer.abort('opencode-go stream consumer stopped')
+          try {
+            void iterator.return(undefined).catch(() => {})
+          } catch (_abortedSdkTeardown) {}
+        }
+      }
+    } catch (error: unknown) {
+      const timedOut = timeoutOf(watchdog.signal, 'LLM_REQUEST_TIMEOUT') !== undefined
+        || timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined
+      timedOutOutcome = timedOut
+      outcome = timedOut
+        ? delivery.outputStarted ? 'STREAM_CLOSED' : delivery.pending ? 'AMBIGUOUS_DELIVERY' : 'TIMEOUT'
+        : options.signal?.aborted ? 'aborted'
+        : error instanceof LlmError ? error.code : 'error'
+      // TIMEOUT is retryable in DSH. A sent WebSocket turn may still be executing;
+      // once output has started, report STREAM_CLOSED so DSH offers Continue without auto-replay.
+      if (delivery.outputStarted && timedOut) {
+        throw new LlmError('WebSocket stream timed out after partial output', 'STREAM_CLOSED', { cause: error })
+      }
+      if (delivery.pending && timedOut) throw ambiguousDelivery()
+      if (timeoutOf(preparation.signal, 'LLM_PREPARATION_TIMEOUT')) {
+        throw new LlmError('opencode-go credential/image preparation timeout', 'TIMEOUT', { cause: error })
+      }
+      if (timeoutOf(watchdog.signal, 'LLM_REQUEST_TIMEOUT')) {
+        throw new LlmError('opencode-go whole request timeout', 'TIMEOUT', { cause: error })
+      }
+      if (timeoutOf(watchdog.signal, 'LLM_STREAM_IDLE_TIMEOUT') !== undefined) {
+        throw new LlmError('opencode-go stream idle timeout', 'TIMEOUT', { cause: error })
+      }
+      if (options.signal?.aborted) {
+        throw new LlmError('opencode-go request aborted by caller', 'ABORTED', { cause: error })
+      }
+      throw sendRejection ? sendRejection.error : error
+    } finally {
+      if (timing) {
+        const marks = timing.marks
+        const ws = marks.connect !== undefined || timing.wsFrameBytes !== undefined
+        const transport = ws ? marks.httpSend === undefined ? 'websocket' : 'websocket→http'
+          : marks.httpSend === undefined ? 'unsent' : 'http'
+        observe(() => this.options.onTiming?.(JSON.stringify({
+          model: model.id, transport, reused: timing.wsFrameBytes !== undefined && marks.connect === undefined,
+          wsFrameBytes: timing.wsFrameBytes, wsSentBytes: timing.wsFrameBytes === undefined ? undefined : timing.wsSentBytes,
+          imageRecoveries: timing.imageRecoveries,
+          wsIncremental: timing.wsIncremental, wsCloseCode: timing.wsCloseCode,
+          wsFrames: timing.wsFrames, wsLastEvent: timing.wsLastEvent,
+          wsFallback: timing.wsFallback, wsFullRetry: timing.wsFullRetry, wsSticky: timing.wsSticky,
+          httpBytes: timing.httpBytes,
+          ms: { ...marks, total: timing.elapsed() }, outcome: options.signal?.aborted && !timedOutOutcome ? 'aborted' : outcome,
+        })))
+      }
+    }
+  }
+}

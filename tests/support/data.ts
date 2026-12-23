@@ -1,6 +1,6 @@
-/** Synthetic /models entries; no built-in model table or public network is used. */
 export function protocolEntry(protocol = 'chat-completions', extra: Record<string, unknown> = {}) {
   return { [protocol]: { base_url: `https://opencode.ai/inference/go/${protocol === 'messages' ? 'anthropic/v1' : protocol === 'generate-content' ? 'google/v1beta' : 'openai/v1'}`,
+    ...protocol === 'chat-completions' ? { compatibility: { reasoning_field: 'reasoning_content' } } : {},
     capabilities: { tools: { strict: true, updates: false } }, ...extra } }
 }
 
@@ -16,17 +16,16 @@ export function modelEntry(overrides: Record<string, unknown> = {}): Record<stri
   return {
     type: 'chat', name: 'Future model',
     capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] }, temperature: true },
-    modalities: { input: ['text', 'image/jpeg'], output: ['text'] },
+    modalities: { input: ['text', 'image/jpeg', 'image/png'], output: ['text'] },
     limit: { context: 262144, output: 131072 },
     cost: zeroCost(), api: protocolEntry(),
     ...overrides,
   }
 }
 
-/** A priced model on the weekday peak schedule with a per-plan Go allowance: what the quota badge math reads. */
 export const pricedGoEntry = (overrides: Record<string, unknown> = {}) => modelEntry({
   cost: { text: { input: { price: 0.66, cache: { read: 0.022 } }, output: { price: 1.98 } }, multipliers: peakMultipliers },
-  go: { monthly_usage: { go: 15, 'go-plus': 60, 'go-teams': 20 } },
+  go: { monthly_usage: { go: 15 } },
   ...overrides,
 })
 

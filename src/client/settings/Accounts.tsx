@@ -1,0 +1,161 @@
+import shared from './Section.module.css'
+import css from './Accounts.module.css'
+import {
+  Button,
+  IconChevronDownOutlineRegular as ChevronDown,
+  Switch,
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { Translate } from '../i18n/index.ts'
+import { formatDateTime } from '../format.ts'
+import { useEffect, useRef, useState } from 'react'
+import type { GoAccountsActions, GoAccountsState } from './controller.ts'
+import {
+  MAX_ACCOUNTS,
+} from '../../shared/contracts.ts'
+import { AccountEditor, AccountDetails, type Editor } from './AccountEditor.tsx'
+import { PoolAccountHeader } from './PoolAccountHeader.tsx'
+import { poolSummary } from './pool-summary.ts'
+
+function stampText(at: number, locale?: string): string {
+  const date = new Date(at)
+  const time = formatDateTime(date, locale, { hour: '2-digit', minute: '2-digit' })
+  return date.toDateString() === new Date().toDateString() ? time : `${formatDateTime(date, locale, { year: 'numeric', month: 'numeric', day: 'numeric' })} ${time}`
+}
+
+export function AccountsCard({ state, actions, writable, t, locale, defaultOpen = false, surface = 'settings', setBalanceAccounts }: {
+  state: GoAccountsState
+  actions: GoAccountsActions
+  writable: boolean
+  t: Translate
+  locale?: string
+  defaultOpen?: boolean
+  surface?: 'settings' | 'page'
+  setBalanceAccounts?: (next: boolean) => void
+}) {
+  const collapsible = surface !== 'page'
+  const [open, setOpen] = useState(defaultOpen || !collapsible)
+  const [expandedRefs, setExpandedRefs] = useState<ReadonlySet<string>>(() => new Set())
+  const [editor, setEditor] = useState<Editor | null>(null)
+  const disabled = state.busy || state.blocked || !writable
+  const total = state.entries.length
+  const toggleDetails = (ref: string): void => {
+    setExpandedRefs(previous => {
+      const next = new Set(previous)
+      if (next.has(ref)) next.delete(ref)
+      else next.add(ref)
+      return next
+    })
+  }
+  const updatedAt = state.entries.reduce((latest, entry) => Math.max(latest, entry.updatedAt ?? 0), 0)
+  useEffect(() => {
+    actions.loadAccounts()
+    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') actions.loadAccounts() }, 60_000)
+    return () => { clearInterval(timer) }
+  }, [actions.loadAccounts])
+  useEffect(() => {
+    if (!open || !total) return
+    const timer = setInterval(() => { if (document.visibilityState !== 'hidden') actions.refreshPool() }, 3000)
+    return () => clearInterval(timer)
+  }, [actions.refreshPool, open, total])
+  const returnFocus = useRef<HTMLButtonElement | null>(null)
+  const addButton = useRef<HTMLButtonElement>(null)
+  const start = (next: Editor, trigger: HTMLButtonElement) => {
+    returnFocus.current = trigger
+    if (next.kind === 'add') actions.resetAddition()
+    setEditor(next)
+  }
+  const cancel = () => {
+    if (editor?.kind === 'add') actions.resetAddition()
+    setEditor(current => current === editor ? null : current)
+  }
+  useEffect(() => {
+    if (!editor && returnFocus.current) {
+      const trigger = returnFocus.current
+      returnFocus.current = null
+      if (trigger.isConnected) trigger.focus()
+      else addButton.current?.focus()
+    }
+    if (editor?.ref != null && !state.entries.some(entry => entry.id === editor.id && entry.apiKeyEnv === editor.ref)) cancel()
+  }, [state.entries, editor])
+  const pool = poolSummary(state, t)
+  const summary = total > 1 ? pool.activity : state.entries[0]?.name ?? t('accountsSummaryEmpty')
+  const editorForm = editor ? <AccountEditor key={editor.kind} editor={editor} cancel={cancel}
+    state={state} actions={actions} disabled={disabled} t={t} /> : null
+  const add = <Button ref={addButton} className={css.addAccount} variant="primary" size="sm"
+    disabled={disabled || total >= MAX_ACCOUNTS}
+    onClick={event => { start({ kind: 'add' }, event.currentTarget) }}>{t('accountAdd')}</Button>
+  const cardClass = surface === 'page' ? shared.cardPage + ' ' + css.accountsCard : open ? shared.card : shared.card + ' ' + css.cardFolded
+  const foldTone = total === 0 ? 'neutral' : pool.available ? 'success' : 'warning'
+  const headerContent = <>
+    <span className={shared.cardTriggerRow}>
+      <span className={shared.cardTitle}>{t('poolTitle')}</span>
+      <span className={shared.foldBadge} data-tone={foldTone}>
+        {total > 0 ? <span className={shared.foldDot} aria-hidden="true" /> : null}
+        {total > 0 ? <span className={css.foldText}>
+          {pool.availability}
+        </span> : null}
+        {collapsible ? <ChevronDown className={open ? css.chevronOpen : css.chevron} /> : null}
+      </span>
+    </span>
+    <span className={css.cardSub} title={t('poolRecent')}>{summary}</span>
+  </>
+  return <section className={cardClass}>
+    <div className={shared.cardHead + ' ' + shared.accountsHead}>
+      {collapsible ? <button type="button" className={shared.cardTrigger} aria-expanded={open} aria-controls="opencode-go-accounts"
+        onClick={() => { setOpen(!open) }}>
+        {headerContent}
+      </button> : <div className={css.cardTriggerStatic}>
+        {headerContent}
+      </div>}
+      <span className={shared.trailing + ' ' + css.poolActions}>
+        {updatedAt > 0 ? <span className={css.cardStamp} title={formatDateTime(updatedAt, locale)}>
+          {t('usageLastUpdated')} {stampText(updatedAt, locale)}
+        </span> : null}
+        <Button variant="outline" size="sm" disabled={state.refreshing}
+          onClick={actions.loadAccounts}>{t(state.refreshing ? 'usageRefreshing' : 'accountsRefresh')}</Button>
+        {open && !editor ? add : null}
+      </span>
+    </div>
+    {open ? <div id="opencode-go-accounts" className={shared.cardBody}>
+      {state.blocked ? <p className={shared.hint}>{t('accountsBlocked')}</p> : null}
+      {state.failure ? <p className={shared.failedNote} role="alert">{t(state.failure === 'remove' ? 'accountsRemoveKeyFailed'
+        : state.failure === 'read' ? 'accountsReadFailed' : 'accountsWriteFailed')}</p> : null}
+      <div className={shared.overviewToggle} data-account-policy="balance">
+        <div className={shared.settingCopy}>
+          <h3 className={shared.cardTitle}>{t('accountBalance')}</h3>
+          <p className={shared.settingDesc}>{t('accountBalanceHint')}</p>
+        </div>
+        <Switch checked={state.balanceAccounts} label={t('accountBalance')}
+          disabled={disabled || setBalanceAccounts === undefined}
+          onChange={next => { setBalanceAccounts?.(next) }} />
+      </div>
+      {!total ? <p className={shared.hint}>{t('accountsEmpty')}</p> : null}
+      {total > 0 && (total > 1 || !pool.enabled) ? <p className={shared.hint}>{pool.status}</p> : null}
+      <div className={css.accountsScope}>
+        {editor?.kind === 'add' ? editorForm : null}
+        <div className={css.accounts}>
+          {state.entries.map((account, index) => {
+            const label = account.name || t('accountDefault')
+            const expanded = expandedRefs.has(account.apiKeyEnv)
+            const panelId = `opencode-go-account-${index}`
+            return <div key={account.id} className={css.accountRow} data-account-row={account.apiKeyEnv}
+              data-open={expanded ? 'true' : undefined}>
+              <div className={css.accountRowInner}>
+                <PoolAccountHeader state={state} index={index} panelId={panelId}
+                  actions={actions} t={t} disabled={disabled} expanded={expanded} toggle={() => toggleDetails(account.apiKeyEnv)} />
+                {account.failed ? <div className={css.accountProblems} role="alert">
+                  <p className={shared.failedNote}>{account.problem ?? t(account.stale ? 'usageStaleHint' : 'usageRefreshFailed')}</p>
+                  <button type="button" className={css.accountRetry} disabled={state.refreshing}
+                    onClick={actions.loadAccounts}>{t('usageRetry')}</button>
+                </div> : null}
+                {expanded ? <AccountDetails account={account} label={label}
+                  panelId={panelId} start={start} state={state} t={t} disabled={disabled} locale={locale} /> : null}
+                {editor?.ref === account.apiKeyEnv && editor.id === account.id ? editorForm : null}
+              </div>
+            </div>
+          })}
+        </div>
+      </div>
+    </div> : null}
+  </section>
+}

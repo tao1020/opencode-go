@@ -1,0 +1,297 @@
+import type { OpencodeGoModels, SharedModelCatalog } from '../models/model-catalog-store.ts'
+import type {} from '@deepseek-ai/dsh-api-settings-controller/remote'
+import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
+import type { ConfigForm } from '@deepseek-ai/dsh-client-ui-settings/client'
+import {
+  autoEnableModelOps, DEFAULT_OPENCODE_GO_THEME, SETTINGS_NAMESPACE, type OpencodeGoConfig,
+  type OpencodeGoSettings, type OpencodeGoTheme,
+} from '../../shared/contracts.ts'
+import {
+  editDraft, isImmediateTextField, parseField, planDraft,
+  type Draft, type FieldState, type FieldWrite, type ImmediateTextField, type StagedTextField, type TextField,
+} from './advanced-draft.ts'
+import { SectionAccounts, type AccountServices, type GoAccountsState } from './account-status.ts'
+import type { GoAccountsActions } from './account-actions.ts'
+
+export type { GoAccountsActions } from './account-actions.ts'
+export type { GoAccountsState, GoAccountView } from './account-status.ts'
+export {
+  IMMEDIATE_TEXT_FIELDS, NUMERIC_FIELD_LIMITS, STAGED_TEXT_FIELDS, TEXT_FIELDS,
+  type ImmediateTextField, type StagedTextField, type TextField,
+} from './advanced-draft.ts'
+export type { OpencodeGoSettings } from '../../shared/contracts.ts'
+
+export const OPENCODE_GO_NS = SETTINGS_NAMESPACE
+
+interface FormActions {
+  edit(field: TextField, text: string): void
+  resetField(field: TextField): void
+  save(): void
+  discard(): void
+}
+
+type SettingsStatus = 'loading' | 'ready' | 'unavailable'
+
+interface FormShell {
+  status: SettingsStatus
+  writable: boolean
+  dirty: boolean
+  invalid: boolean
+  saving: boolean
+  failed: boolean
+}
+
+export type { OpencodeGoModels } from '../models/model-catalog-store.ts'
+
+export interface SectionServices extends AccountServices {
+  catalog: SharedModelCatalog
+}
+
+export interface OpencodeGoSectionState extends FormShell, Record<TextField, FieldState> {
+  accounts: GoAccountsState
+  enabled: boolean
+  sidebarEntry: boolean
+  sidebarEntryFailed: boolean
+  writeFailed?: ImmediateTextField
+  appliedAppearanceTheme: OpencodeGoTheme
+  autoEnableNewModels: boolean
+  knownModelIds: readonly string[]
+  deferredModelIds: readonly string[]
+  modelVisibility: Readonly<Record<string, boolean>>
+  pickerSaving: boolean
+  pickerFailed: boolean
+  enabledFailed: boolean
+  models: OpencodeGoModels
+  retryInitialDelayMs: number
+}
+
+export interface OpencodeGoSectionFace extends FormActions, GoAccountsActions {
+  hooks: { opencodeGo: SnapshotStore<OpencodeGoSectionState> }
+  loadModels(): void
+  setEnabled(next: boolean): void
+  setSidebarEntry(next: boolean): void
+  setBalanceAccounts(next: boolean): void
+  setAutoEnableNewModels(next: boolean): void
+  setModelEnabled(id: string | readonly string[], next: boolean): Promise<boolean>
+}
+
+export class OpencodeGoSectionController {
+  private drafts = new Map<StagedTextField, Draft>()
+  private readonly store: SnapshotStore<OpencodeGoSectionState>
+  private readonly unsubscribe: () => void
+  private saving = false
+  private failed = false
+  private pickerSaving = false
+  private pickerFailed = false
+  private enabledFailed = false
+  private sidebarEntryFailed = false
+  private writeFailed: ImmediateTextField | undefined
+  private immediateSaving = 0
+  private face: OpencodeGoSectionFace | undefined
+  private syncing = false
+  private disposed = false
+  readonly accounts: SectionAccounts
+
+  constructor(
+    private readonly scope: ConfigForm<OpencodeGoSettings>,
+    private readonly services: SectionServices,
+  ) {
+    this.accounts = new SectionAccounts(scope, services, () => this.blocked(), () => this.publish())
+    this.store = createSnapshotStore(this.projection())
+    const stopCatalog = services.catalog.subscribe(() => this.publish())
+    const stopUsage = services.usage.subscribe(() => this.publish())
+    const stopSettings = scope.subscribe(() => {
+      this.syncing = true
+      try {
+        services.catalog.syncEndpoint()
+        services.usage.syncSettings()
+        this.accounts.sync()
+      } finally { this.syncing = false }
+      this.publish()
+    })
+    this.unsubscribe = () => { stopSettings(); stopCatalog(); stopUsage() }
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.accounts.dispose()
+    this.services.catalog.dispose()
+    this.services.usage.dispose()
+    this.unsubscribe()
+  }
+
+  private publish(): void { if (!this.disposed && !this.syncing) this.store.set(this.projection()) }
+  private blocked(): boolean { return this.saving || this.pickerSaving || this.immediateSaving > 0 }
+  private projection(): OpencodeGoSectionState {
+    const snapshot = this.scope.getSnapshot()
+    const plan = planDraft(snapshot, this.drafts)
+    return {
+      status: snapshot.status, writable: snapshot.writable,
+      dirty: plan.dirty, invalid: plan.invalid,
+      saving: this.saving || this.accounts.busy || this.immediateSaving > 0, failed: this.failed,
+      accounts: this.accounts.state(), enabled: snapshot.value?.enabled ?? true,
+      sidebarEntry: snapshot.value?.sidebarEntry === true, sidebarEntryFailed: this.sidebarEntryFailed,
+      ...this.writeFailed === undefined ? {} : { writeFailed: this.writeFailed },
+      ...plan.fields,
+      retryInitialDelayMs: plan.retryInitialDelayMs,
+      appliedAppearanceTheme: snapshot.value?.appearanceTheme ?? DEFAULT_OPENCODE_GO_THEME,
+      autoEnableNewModels: snapshot.value?.autoEnableNewModels !== false,
+      knownModelIds: snapshot.value?.knownModelIds ?? [],
+      deferredModelIds: snapshot.value?.deferredModelIds ?? [],
+      modelVisibility: snapshot.value?.modelVisibility ?? {}, pickerSaving: this.pickerSaving, pickerFailed: this.pickerFailed,
+      enabledFailed: this.enabledFailed,
+      models: this.services.catalog.getSnapshot(),
+    }
+  }
+
+  private edit(field: TextField, text: string): void {
+    if (isImmediateTextField(field)) {
+      const write = parseField(field, text)
+      if (write === undefined) {
+        this.writeFailed = field
+        this.publish()
+        return
+      }
+      void this.writeImmediate(field, write)
+      return
+    }
+    this.editStaged(field, { kind: 'text', text })
+  }
+
+  private editStaged(field: StagedTextField, draft: Draft): void {
+    this.drafts = editDraft(this.drafts, field, draft)
+    this.failed = false
+    this.publish()
+  }
+
+  private async writeImmediate(field: ImmediateTextField, write: FieldWrite): Promise<void> {
+    if (this.saving || this.pickerSaving || this.accounts.busy || !this.scope.getSnapshot().writable) return
+    this.immediateSaving++
+    if (this.writeFailed === field) this.writeFailed = undefined
+    this.publish()
+    try {
+      const accepted = write.kind === 'clear'
+        ? await this.scope.unset(field)
+        : await this.scope.set(field, write.value as OpencodeGoConfig[ImmediateTextField])
+      if (!accepted) this.writeFailed = field
+    } catch {
+      this.writeFailed = field
+    } finally {
+      this.immediateSaving--
+      this.publish()
+    }
+  }
+
+  private resetField(field: TextField): void {
+    if (isImmediateTextField(field)) {
+      void this.writeImmediate(field, { kind: 'clear' })
+      return
+    }
+    this.editStaged(field, { kind: 'clear' })
+  }
+
+  async save(): Promise<void> {
+    const snapshot = this.scope.getSnapshot()
+    if (this.blocked() || this.accounts.busy || !snapshot.writable) return
+    const plan = planDraft(snapshot, this.drafts)
+    if (!plan.dirty || plan.invalid) return
+    this.saving = true
+    this.failed = false
+    this.publish()
+    try {
+      const accepted = await this.scope.mutate(plan.ops, snapshot.revision)
+      this.failed = !accepted
+      if (accepted) {
+        for (const [field, draft] of plan.applied) if (this.drafts.get(field) === draft) this.drafts.delete(field)
+      }
+    } catch { this.failed = true }
+    finally { this.saving = false; this.publish() }
+  }
+
+  async setEnabled(next: boolean): Promise<void> {
+    await this.writePickerSetting('enabled', () => this.scope.set('enabled', next))
+  }
+  async setSidebarEntry(next: boolean): Promise<void> {
+    await this.writePickerSetting('sidebarEntry', () => this.scope.set('sidebarEntry', next))
+  }
+  async setBalanceAccounts(next: boolean): Promise<void> {
+    const { writable } = this.scope.getSnapshot()
+    if (this.blocked() || this.accounts.busy || !writable) return
+    this.pickerSaving = true
+    this.publish()
+    try { await this.scope.set('balanceAccounts', next) }
+    catch { /* the next settings snapshot remains authoritative */ }
+    finally { this.pickerSaving = false; this.publish() }
+  }
+  async setAutoEnableNewModels(next: boolean): Promise<void> {
+    const { value, revision } = this.scope.getSnapshot()
+    if (!value || revision === undefined || this.disposed) return
+    await this.writePickerSetting('modelVisibility', async () => {
+      // The picker can have a newer catalog than this settings page.
+      await this.services.catalog.refresh()
+      const models = this.services.catalog.getSnapshot()
+      if (this.disposed || models.status !== 'ready' || models.refreshing || models.stale) return false
+      const current = this.scope.getSnapshot()
+      if (!current.writable || current.revision !== revision) return false
+      return this.scope.mutate(autoEnableModelOps(models.entries, value, next), revision)
+    })
+  }
+
+  async setModelEnabled(id: string | readonly string[], next: boolean): Promise<boolean> {
+    const ids = typeof id === 'string' ? [id] : id
+    const models = this.services.catalog.getSnapshot()
+    const missing = new Set(
+      models.status === 'ready'
+        ? models.entries.filter(model => model.configurationMissing).map(model => model.id)
+        : [],
+    )
+    const validIds = [...new Set(ids.filter(key => key.length > 0 && !missing.has(key)))]
+    const { revision } = this.scope.getSnapshot()
+    if (validIds.length === 0 || revision === undefined) return false
+    const ops = validIds.map(id => ({ op: 'set' as const, path: ['modelVisibility', id], value: next }))
+    return this.writePickerSetting('modelVisibility', () => this.scope.mutate(ops, revision))
+  }
+
+  private async writePickerSetting(
+    field: 'enabled' | 'sidebarEntry' | 'modelVisibility', write: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const { writable } = this.scope.getSnapshot()
+    if (this.blocked() || this.accounts.busy || !writable) return false
+    this.pickerSaving = true
+    if (field === 'enabled') this.enabledFailed = false
+    else if (field === 'sidebarEntry') this.sidebarEntryFailed = false
+    else this.pickerFailed = false
+    this.publish()
+    try {
+      const accepted = await write()
+      if (field === 'enabled') this.enabledFailed = !accepted
+      else if (field === 'sidebarEntry') this.sidebarEntryFailed = !accepted
+      else this.pickerFailed = !accepted
+      return accepted
+    } catch {
+      if (field === 'enabled') this.enabledFailed = true
+      else if (field === 'sidebarEntry') this.sidebarEntryFailed = true
+      else this.pickerFailed = true
+      return false
+    } finally { this.pickerSaving = false; this.publish() }
+  }
+
+  inject(): OpencodeGoSectionFace {
+    this.face ??= {
+      hooks: { opencodeGo: this.store },
+      loadModels: () => this.loadModels(),
+      setEnabled: next => { void this.setEnabled(next) },
+      setSidebarEntry: next => { void this.setSidebarEntry(next) },
+      setBalanceAccounts: next => { void this.setBalanceAccounts(next) },
+      setAutoEnableNewModels: next => { void this.setAutoEnableNewModels(next) },
+      setModelEnabled: (id, next) => this.setModelEnabled(id, next),
+      edit: (field, text) => this.edit(field, text),
+      resetField: field => this.resetField(field), save: () => { void this.save() },
+      discard: () => { this.drafts.clear(); this.failed = false; this.publish() },
+      ...this.accounts.actions,
+    }
+    return this.face
+  }
+
+  loadModels(): void { void this.services.catalog.refresh() }
+}
