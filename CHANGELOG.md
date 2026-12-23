@@ -3,6 +3,17 @@
 本文件记录 dsh-opencode-go 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.13.1] - 2026-12-24
+
+### Fixed
+
+- 将 `engines.dsh` 放宽为 `^0.3.0-rc.1 || ^0.4.0-alpha.1`，并同步所有 `@deepseek-ai/dsh-*` peer 范围加入 `^0.4.0-alpha.1`，修复 DSH 0.4.0-alpha.1 安装时以 `incompatible-version` 拒绝 0.13.0 的问题。上游 0.7.6 重写仍作为 0.13.1 的基线保留。
+- 重新生成 `lib/`、`src/client/build-info.ts` 与根目录 `dsh-opencode-go-0.13.1.tgz`；文档中的版本与引擎范围同步更新。
+
+### Tests
+
+- 更新 `tests/host/plugin.spec.ts` 的宿主范围断言：0.3.0-rc.1+ 与 0.4.0-alpha.1、0.4.0-rc.1、0.4.0 接受，0.5.0 预发布拒绝。
+
 ## [0.13.0] - 2026-12-24
 
 ### Changed

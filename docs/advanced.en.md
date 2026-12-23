@@ -1,22 +1,22 @@
 # Advanced configuration and offline installation
 
-This document covers **0.13.0** (after merging upstream's 0.7.6 rewrite).
+This document covers **0.13.1** (after merging upstream's 0.7.6 rewrite).
 
 ## Manual installation and offline updates (tgz)
 
-Each repository release tracks one prebuilt archive at the root: `dsh-opencode-go-0.13.0.tgz`, containing the compiled `lib/`, manifest, `cordis.patch.yml`, docs and license files. No local `git` or build step is required.
+Each repository release tracks one prebuilt archive at the root: `dsh-opencode-go-0.13.1.tgz`, containing the compiled `lib/`, manifest, `cordis.patch.yml`, docs and license files. No local `git` or build step is required.
 
-1. Open [`dsh-opencode-go-0.13.0.tgz`](../dsh-opencode-go-0.13.0.tgz) at the repository root and click **Download raw file**.
+1. Open [`dsh-opencode-go-0.13.1.tgz`](../dsh-opencode-go-0.13.1.tgz) at the repository root and click **Download raw file**.
 2. Save it to a path without spaces or special characters.
 3. In DSH / DS Bot open **Plugins → Add plugin** and select the full local `.tgz` path, then click **Enable now**.
 4. To upgrade, remove the older plugin first, then install the local `.tgz` the same way (saved accounts, keys and settings are kept).
-5. Restart the client and confirm version `0.13.0` under **Settings → OpenCode Go → About**.
+5. Restart the client and confirm version `0.13.1` under **Settings → OpenCode Go → About**.
 
 Command-line equivalent (Node.js 24.22.3+ or 26.13.1+; DSH 0.3.0-rc.1+):
 
 ```sh
-dsh plugin --profile web add /path/to/dsh-opencode-go-0.13.0.tgz
-dsh plugin --profile headless add /path/to/dsh-opencode-go-0.13.0.tgz
+dsh plugin --profile web add /path/to/dsh-opencode-go-0.13.1.tgz
+dsh plugin --profile headless add /path/to/dsh-opencode-go-0.13.1.tgz
 ```
 
 ## Runtime requirements
@@ -24,9 +24,9 @@ dsh plugin --profile headless add /path/to/dsh-opencode-go-0.13.0.tgz
 - **DSH 0.3.x**: `engines.dsh` is `>=0.3.0-rc.1 <0.4.0-0`. Compared with 0.12.0 (DSH 0.2.3-alpha.3 baseline) this requires a newer DSH host; migrations clean up retired old settings after upgrade.
 - **Node.js**: `^24.22.3 || >=26.13.1`.
 
-## 0.13.0 baseline and removed upstream-stock features
+## 0.13.1 baseline and removed upstream-stock features
 
-0.13.0 merges upstream 0.7.6's full rewrite (new `src/host` / `src/shared` / `src/client` layers, host-side account pool and session affinity, and a new request executor). These former 0.6.2 upstream-stock features were removed by that rewrite and are no longer available; old fields are retired by migrations:
+0.13.1 merges upstream 0.7.6's full rewrite (new `src/host` / `src/shared` / `src/client` layers, host-side account pool and session affinity, and a new request executor). These former 0.6.2 upstream-stock features were removed by that rewrite and are no longer available; old fields are retired by migrations:
 
 - Free route (`dsh-opencode-free`, `freeEnabled` / `freeBaseURL`, Bun HTTP worker, SOCKS5 tunnel)
 - Subagent assignment pool (`autoAssignSubagents`, `excludeDefaultFromSubagentPool`, per-account participation)

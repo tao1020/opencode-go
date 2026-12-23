@@ -1275,10 +1275,10 @@ describe('profile forms and live configuration', () => {
     for (const [name, range] of Object.entries<string>(ranges)) {
       if (name !== 'dsh' && !name.startsWith('@deepseek-ai/dsh-')) continue
       for (const includePrerelease of [true, false]) {
-        for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.1']) {
+        for (const version of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.1', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0']) {
           expect(satisfies(version, range, { includePrerelease }), `${name}@${version}`).toBe(true)
         }
-        for (const version of ['0.2.2-rc.1', '0.2.2', '0.3.0-rc.0', '0.4.0-rc.1', '0.4.0']) {
+        for (const version of ['0.2.2-rc.1', '0.2.2', '0.3.0-rc.0', '0.5.0-alpha.1', '0.5.0']) {
           expect(satisfies(version, range, { includePrerelease }), `${name}@${version}`).toBe(false)
         }
       }
