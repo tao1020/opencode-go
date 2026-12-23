@@ -1,6 +1,7 @@
 /** Browser-safe configuration, account metadata and RPC wire contracts. */
 import type { RemoteResult, TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
 import { parsePricingMultipliers, validReleaseDate, type PriceMultiplier } from './pricing.ts'
+import { officialDisplayOf } from './official-display.ts'
 
 export { validReleaseDate, type PriceMultiplier }
 
@@ -623,6 +624,8 @@ export function parseGoModels(value: unknown): GoModel[] {
       model.source = row.source
     }
     if (typeof row.name === 'string') model.name = row.name
+    const official = officialDisplayOf(model.id)
+    if (official) model.name = official.name
     for (const key of ['contextWindow', 'maxTokens'] as const) {
       if (typeof row[key] === 'number' && Number.isSafeInteger(row[key]) && row[key] > 0) model[key] = row[key]
     }

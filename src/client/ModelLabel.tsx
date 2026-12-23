@@ -13,6 +13,7 @@ import {
 import type { OpencodeGoSettings } from './controller.ts'
 import type { SharedModelCatalog } from './model-catalog-store.ts'
 import { themeStyle, useGoThemeTokens } from './presentation.ts'
+import { officialDisplayOf } from '../official-display.ts'
 import {
   resolveActiveGoPlan,
   resolveModelMultiplierBadge,
@@ -146,7 +147,9 @@ export function ModelLabel({ provider, model, placement, settings, catalog, t, g
   const now = useScheduledTransitionClock(schedules, false)
   const tokens = useGoThemeTokens(settingsValue?.appearanceTheme ?? DEFAULT_OPENCODE_GO_THEME)
 
-  if (!own) return <CatalogLabel model={model} placement={placement} locale={getLocale?.()} />
+  if (!own || officialDisplayOf(model.id) !== undefined) {
+    return <CatalogLabel model={model} placement={placement} locale={getLocale?.()} />
+  }
   // The composer trigger and the menu's current value keep the plain name, as does
   // a Go row while the reader has switched multipliers off.
   if (!activeOption) return <>{model.name}</>

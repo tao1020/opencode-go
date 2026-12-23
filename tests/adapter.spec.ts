@@ -643,7 +643,12 @@ describe("requests and deadlines", () => {
 
       const models = await adapter.listModels(PROVIDER_ID)
       const flash = models.find(model => model.id === 'deepseek-v4.1-flash')
-      expect(flash).toMatchObject({ provider: PROVIDER_ID, name: 'DeepSeek V4.1 Flash', inputModalities: ['text', 'image'] })
+      expect(flash).toMatchObject({
+        provider: PROVIDER_ID,
+        name: 'DeepSeek-V4.1-Flash',
+        inputModalities: ['text', 'image'],
+        badge: { text: '1214', tone: 'neutral' },
+      })
 
       const resolved = await adapter.resolveModel(PROVIDER_ID, 'deepseek-v4.1-flash')
       expect(resolved.context?.contextWindow).toBeGreaterThan(0)

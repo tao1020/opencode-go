@@ -16,6 +16,7 @@ import {
 } from './contracts.ts'
 import { nextCatalogMultiplierTransitionMs, type PriceMultiplier } from './pricing.ts'
 import { resolveActiveGoPlan, resolveModelCatalogBadge, type CatalogBadge } from './model-badge.ts'
+import { officialDisplayOf } from './official-display.ts'
 import { normalizeContext } from 'opencode-go-pi-ai'
 import { estimateContextTokens } from 'opencode-go-pi-ai/utils/estimate'
 import {
@@ -775,13 +776,18 @@ export class OpencodeGoAdapter extends LlmAdapter {
       .filter(model => isModelEnabled({ id: model.id, source: this.source, ...snapshot.details.get(model.id) }, config.modelVisibility))
     const badgeOf = this.badgePublisherOf(config, snapshot)
     this.armBadgeClock(badgeOf === undefined ? [] : listed.map(model => snapshot.details.get(model.id)?.pricingMultipliers))
-    return listed.map(model => ({
-      provider: this.source === 'go' ? PROVIDER_ID : FREE_PROVIDER_ID,
-      id: model.id,
-      name: model.name,
-      inputModalities: [...model.input],
-      ...badgeOf?.(model),
-    }))
+    return listed.map(model => {
+      const official = this.source === 'go' ? officialDisplayOf(model.id) : undefined
+      return {
+        provider: this.source === 'go' ? PROVIDER_ID : FREE_PROVIDER_ID,
+        id: model.id,
+        name: official?.name ?? model.name,
+        inputModalities: [...model.input],
+        ...(official
+          ? (official.badge === undefined ? {} : { badge: official.badge })
+          : badgeOf?.(model)),
+      }
+    })
   }
 
   /**
@@ -883,7 +889,7 @@ export class OpencodeGoAdapter extends LlmAdapter {
     return {
       provider: this.source === 'go' ? PROVIDER_ID : FREE_PROVIDER_ID,
       id: model.id,
-      name: model.name,
+      name: (this.source === 'go' ? officialDisplayOf(model.id)?.name : undefined) ?? model.name,
       inputModalities: [...model.input],
       context: { contextWindow: model.contextWindow },
       ...defaultMaxTokens === undefined ? {} : { defaultMaxTokens },
