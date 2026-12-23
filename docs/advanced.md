@@ -1,32 +1,32 @@
 # 高级配置与离线安装
 
-本文件对应 **0.13.0**（合入上游 0.7.6 重写之后的架构）。
+本文件对应 **0.13.1**（合入上游 0.7.6 重写之后的架构）。
 
 ## 手动安装与离线升级（tgz）
 
-仓库根目录随每次发版追踪唯一一个预打包归档 `dsh-opencode-go-0.13.0.tgz`，内含 `lib/` 编译产物、清单、`cordis.patch.yml`、文档与打包许可文件；无需本机 `git` 或构建步骤。
+仓库根目录随每次发版追踪唯一一个预打包归档 `dsh-opencode-go-0.13.1.tgz`，内含 `lib/` 编译产物、清单、`cordis.patch.yml`、文档与打包许可文件；无需本机 `git` 或构建步骤。
 
-1. 从仓库根目录打开 [`dsh-opencode-go-0.13.0.tgz`](../dsh-opencode-go-0.13.0.tgz)，点击 **Download raw file**。
+1. 从仓库根目录打开 [`dsh-opencode-go-0.13.1.tgz`](../dsh-opencode-go-0.13.1.tgz)，点击 **Download raw file**。
 2. 保存到不含空格与特殊字符的本地目录。
 3. 在 DSH / DS Bot 的 **插件 → 添加插件** 中选择该 `.tgz` 的完整路径；安装后点击 **立即启用**。
 4. 升级旧版时，先在插件列表移除旧版，再按上面步骤安装本地 `.tgz`（已保存的账号、Key 与设置会保留）。
-5. 重启客户端后打开 **设置 → OpenCode Go → 关于**，确认版本为 `0.13.0`。
+5. 重启客户端后打开 **设置 → OpenCode Go → 关于**，确认版本为 `0.13.1`。
 
 命令行等价方式（Node.js 24.22.3+ 或 26.13.1+；DSH 0.3.0-rc.1 起）：
 
 ```sh
-dsh plugin --profile web add /path/to/dsh-opencode-go-0.13.0.tgz
-dsh plugin --profile headless add /path/to/dsh-opencode-go-0.13.0.tgz
+dsh plugin --profile web add /path/to/dsh-opencode-go-0.13.1.tgz
+dsh plugin --profile headless add /path/to/dsh-opencode-go-0.13.1.tgz
 ```
 
 ## 运行环境
 
-- **DSH 0.3.x**：`engines.dsh` 为 `>=0.3.0-rc.1 <0.4.0-0`。与旧 0.12.0（DSH 0.2.3-alpha.3 基线）相比需要较新的 DSH 宿主；升级后迁移逻辑会清理已弃用的旧配置字段。
+- **DSH 0.3.x**：`engines.dsh` 为 `^0.3.0-rc.1 || ^0.4.0-alpha.1`。与旧 0.12.0（DSH 0.2.3-alpha.3 基线）相比需要较新的 DSH 宿主；升级后迁移逻辑会清理已弃用的旧配置字段。
 - **Node.js**：`^24.22.3 || >=26.13.1`。
 
-## 0.13.0 基线与移除的上游 stock 功能
+## 0.13.1 基线与移除的上游 stock 功能
 
-0.13.0 合入上游 0.7.6 的完整重写（新 `src/host` / `src/shared` / `src/client` 分层、宿主侧账号池与会话亲和、新请求执行器）。以下 0.6.2 时代的上游 stock 功能随重写被移除，本版不再提供，旧配置字段在迁移时清除：
+0.13.1 合入上游 0.7.6 的完整重写（新 `src/host` / `src/shared` / `src/client` 分层、宿主侧账号池与会话亲和、新请求执行器）。以下 0.6.2 时代的上游 stock 功能随重写被移除，本版不再提供，旧配置字段在迁移时清除：
 
 - Free 通道（`dsh-opencode-free`、`freeEnabled` / `freeBaseURL`、Bun HTTP worker、SOCKS5 隧道）
 - 子智能体分配池（`autoAssignSubagents`、`excludeDefaultFromSubagentPool`、账号参与开关）
