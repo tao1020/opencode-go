@@ -17,7 +17,7 @@ Use **OpenCode Go** models in [DeepSeek Harness (DSH)](https://github.com/deepse
 
 You'll need **DSH 0.3.x or 0.4.0-alpha.1** (starting with 0.3.0-rc.1) and an **OpenCode Go API key**.
 
-1. Download [dsh-opencode-go-0.13.1.tgz](dsh-opencode-go-0.13.1.tgz). Leave it compressed.
+1. Download [dsh-opencode-go-0.13.2.tgz](dsh-opencode-go-0.13.2.tgz). Leave it compressed.
 2. In DSH Desktop, DSH Web or DS Bot, open **Plugins → Add plugin** and enter the full local path to the package. Select **Install → Enable now**, then fully restart the app or `dsh web`.
 3. Go to **Settings → OpenCode Go → General**, select **Add account**, and enter an account name and your API key.
 4. In a conversation, select a model under **DSH OpenCode Go**. The quota indicator should appear beside the composer.
@@ -48,8 +48,8 @@ For DSH installed via npm, use Node.js 24.22.3 or later in the 24.x series, or 2
 From the download directory, run the command for your profile.
 
 ```sh
-dsh plugin --profile web add ./dsh-opencode-go-0.13.1.tgz
-dsh plugin --profile headless add ./dsh-opencode-go-0.13.1.tgz
+dsh plugin --profile web add ./dsh-opencode-go-0.13.2.tgz
+dsh plugin --profile headless add ./dsh-opencode-go-0.13.2.tgz
 ```
 
 For Headless, follow the [account and default model example](examples/headless.patch.yml). If your old profile only sets `apiKeyEnv`, add an `accounts` entry as shown.
@@ -104,7 +104,7 @@ Enable **Sidebar entry** in **Settings → OpenCode Go → Appearance → Sideba
 - **Less uploading in long chats**. Supported models can continue with just the new content. If a connection drops and the plugin can't tell whether the last request ran, it stops automatic retries to reduce the risk of duplicate charges.
 - **Clearer system instructions**. Headings and instructions added during a conversation now keep their paragraph breaks.
 
-## 0.13.1 baseline and fork additions
+## 0.13.2 baseline and fork additions
 
 - This release merges upstream's 0.7.6 rewrite (upstream `main` / `v0.7.6`, DSH 0.3.x baseline, `engines.dsh ^0.3.0-rc.1 || ^0.4.0-alpha.1`). The code now uses the new `src/host`, `src/shared` and `src/client` layers.
 - Upstream 0.7.6 removed these former 0.6.2 stock features: the Free route, subagent assignment pool, `autoSwitch` toggle, `goPlan`/per-model quota-estimate UI and native resident-strip parity. They are no longer exposed.

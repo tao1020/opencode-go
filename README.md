@@ -17,7 +17,7 @@
 
 准备好 **DSH 0.3.x 或 0.4.0-alpha.1**（从 0.3.0-rc.1 起）和 **OpenCode Go API Key**。
 
-1. 下载 [dsh-opencode-go-0.13.1.tgz](dsh-opencode-go-0.13.1.tgz)，无需解压。
+1. 下载 [dsh-opencode-go-0.13.2.tgz](dsh-opencode-go-0.13.2.tgz)，无需解压。
 2. 在 DSH 桌面端、网页版或 DS Bot 中打开 **插件 → 添加插件**，填入安装包的完整本地路径。点击 **安装 → 立即启用**，然后完全退出并重启客户端或 `dsh web`。
 3. 打开 **设置 → OpenCode Go → 常规**，点击 **添加账号**，填写账号名称和 API Key。
 4. 回到对话，在模型选择器的 **DSH OpenCode Go** 分组中选择模型，即可开始聊天。默认会在输入栏旁显示额度。
@@ -48,8 +48,8 @@
 在安装包所在目录，按需运行其中一条命令。
 
 ```sh
-dsh plugin --profile web add ./dsh-opencode-go-0.13.1.tgz
-dsh plugin --profile headless add ./dsh-opencode-go-0.13.1.tgz
+dsh plugin --profile web add ./dsh-opencode-go-0.13.2.tgz
+dsh plugin --profile headless add ./dsh-opencode-go-0.13.2.tgz
 ```
 
 Headless 用户请参考[账号与默认模型配置示例](examples/headless.patch.yml)。若旧配置只设置了 `apiKeyEnv`，请按示例补充 `accounts`。
@@ -104,7 +104,7 @@ Headless 用户请参考[账号与默认模型配置示例](examples/headless.pa
 - **长对话减少重复上传**。支持续接的模型可以只发送新增内容。连接中断后，如果无法确认上一条消息是否已执行，插件会暂停自动重发，降低重复计费风险。
 - **系统指令分段更清楚**。修复了标题和后续指令挤在同一段的问题，保留原有段落间隔。
 
-## 0.13.1 基线与本 fork 定制
+## 0.13.2 基线与本 fork 定制
 
 - 本版合并上游 0.7.6 重写（上游 `main`/`v0.7.6`，DSH 0.3.x 基线，`engines.dsh ^0.3.0-rc.1 || ^0.4.0-alpha.1`）。架构改为新的 `src/host`、`src/shared`、`src/client` 分层。
 - 上游 0.7.6 重写移除了此前 0.6.2 的 stock 功能：Free 通道、子智能体分配池、`autoSwitch` 开关、`goPlan`/满额预估请求数 UI 以及原生常驻额度条对齐等；本版不再提供这些入口。

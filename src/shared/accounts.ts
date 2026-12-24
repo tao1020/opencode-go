@@ -66,7 +66,7 @@ export function assertAccounts(accounts: readonly GoAccount[]): void {
   const refs = new Set<string>()
   for (const account of accounts) {
     if (!account || typeof account.id !== 'string' || !account.id || account.id.length > 128
-      || typeof account.name !== 'string' || !account.name.trim() || account.name.length > 80
+      || typeof account.name !== 'string' || account.name.length > 80
       || typeof account.apiKeyEnv !== 'string' || !ACCOUNT_REF_PATTERN.test(account.apiKeyEnv)
       || (account.enabled !== undefined && typeof account.enabled !== 'boolean')
       || ids.has(account.id) || refs.has(account.apiKeyEnv)) throw new Error('Invalid or duplicate OpenCode Go account')
