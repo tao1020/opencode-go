@@ -471,6 +471,9 @@ describe("seamless account fallback", () => {
     expect(() => assertAccounts([...accounts, { ...accounts[0]!, id: 'duplicate' }])).toThrow(/duplicate/)
     expect(() => assertAccounts([{ ...accounts[0]!, apiKeyEnv: 'not a reference' }])).toThrow(/Invalid/)
     expect(() => assertAccounts(Array.from({ length: 21 }, (_, i) => ({ id: String(i), name: String(i), apiKeyEnv: `KEY_${i}` })))).toThrow(/20/)
+    // 0.12.x profiles stored the legacy default account with a blank name.
+    expect(() => assertAccounts([{ id: 'legacy:OPENCODE_API_KEY', name: '', apiKeyEnv: 'OPENCODE_API_KEY' }, ...accounts])).not.toThrow()
+    expect(() => assertAccounts([{ ...accounts[0]!, name: 'x'.repeat(81) }])).toThrow(/Invalid/)
   })
 
   it.each([

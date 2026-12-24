@@ -3,6 +3,13 @@
 本文件记录 dsh-opencode-go 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.13.2] - 2026-12-24
+
+### Fixed
+
+- 兼容 0.12.x 留下的历史默认账号：旧 profile 中 `accounts[].name` 为空字符串仍会被接受（`assertAccounts` 放宽对空名的拒绝，保留类型、≤80 长度、重复 ID 与重复凭据引用校验）。保留新版界面已对空名回退到本地化「默认账号 / Default account」的行为；新账号添加/重命名仍要求非空名称。
+- 补充 `assertAccounts` 空名兼容与超长名称拒绝的回归断言，重新编译并打包 `dsh-opencode-go-0.13.2.tgz`。
+
 ## [0.13.1] - 2026-12-24
 
 ### Fixed
