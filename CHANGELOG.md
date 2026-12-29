@@ -3,6 +3,10 @@
 本文件记录 dsh-opencode-go 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.13.3] - 2026-12-30
+
+- 显式接受 DSH 0.4.1-alpha.1 及其 Cordis、Schemastery 预发布版本，保留 0.4.0-rc.1 和 0.3.x 支持。
+
 ## [0.13.2] - 2026-12-24
 
 ### Fixed
